@@ -1,0 +1,10 @@
+# Windows build (build_msvc.bat)
+build/
+dist/
+package-msvc/
+
+# Linux build (.github/ci/build-linux.sh)
+build-linux/
+
+# Compiled Examples.pwn
+*.amx

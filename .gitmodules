@@ -1,0 +1,9 @@
+[submodule "third_party/mariadb-connector-c"]
+	path = third_party/mariadb-connector-c
+	url = https://github.com/mariadb-corporation/mariadb-connector-c.git
+[submodule "third_party/omp-sdk"]
+	path = third_party/omp-sdk
+	url = https://github.com/openmultiplayer/open.mp-sdk.git
+[submodule "third_party/fmt"]
+	path = third_party/fmt
+	url = https://github.com/fmtlib/fmt.git

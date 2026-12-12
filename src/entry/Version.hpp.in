@@ -1,0 +1,12 @@
+#pragma once
+
+#include <cstdint>
+
+namespace mysqlplus::version {
+
+inline constexpr std::uint16_t kMajor = @PROJECT_VERSION_MAJOR@u;
+inline constexpr std::uint16_t kMinor = @PROJECT_VERSION_MINOR@u;
+inline constexpr std::uint16_t kPatch = @PROJECT_VERSION_PATCH@u;
+inline constexpr const char* kString = "@PROJECT_VERSION@";
+
+} // namespace mysqlplus::version

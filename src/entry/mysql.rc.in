@@ -1,0 +1,35 @@
+#include <winresrc.h>
+#include <mysqlplus/VersionRc.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION     MYSQLPLUS_VER_MAJOR,MYSQLPLUS_VER_MINOR,MYSQLPLUS_VER_PATCH,0
+ PRODUCTVERSION  MYSQLPLUS_VER_MAJOR,MYSQLPLUS_VER_MINOR,MYSQLPLUS_VER_PATCH,0
+ FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+#ifdef _DEBUG
+ FILEFLAGS       VS_FF_DEBUG
+#else
+ FILEFLAGS       0x0L
+#endif
+ FILEOS          VOS_NT_WINDOWS32
+ FILETYPE        VFT_DLL
+ FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Walter Correa\0"
+            VALUE "FileDescription",  "SA-MP-MySQL-Plus Plugin and Component\0"
+            VALUE "FileVersion",      MYSQLPLUS_VER_STRING "\0"
+            VALUE "InternalName",     "mysql.dll\0"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 Walter Correa (MPL-2.0)\0"
+            VALUE "OriginalFilename", "mysql.dll\0"
+            VALUE "ProductName",      "SA-MP-MySQL-Plus\0"
+            VALUE "ProductVersion",   MYSQLPLUS_VER_STRING "\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

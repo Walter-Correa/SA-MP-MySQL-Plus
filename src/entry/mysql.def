@@ -1,0 +1,9 @@
+LIBRARY mysql
+EXPORTS
+    ComponentEntryPoint
+    Supports
+    Load
+    Unload
+    AmxLoad
+    AmxUnload
+    ProcessTick

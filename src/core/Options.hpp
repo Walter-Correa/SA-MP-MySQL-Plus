@@ -1,0 +1,102 @@
+#pragma once
+
+#include "core/IdPool.hpp"
+#include "core/IniFile.hpp"
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace mysqlplus {
+
+enum class GlobalOption : std::int32_t {
+    DuplicateConnections = 0,
+    DuplicateConnectionWarning = 1
+};
+
+enum class OptionType : std::int32_t {
+    AutoReconnect = 0,
+    MultiStatements = 1,
+    PoolSize = 2,
+    ServerPort = 3,
+    SslEnable = 4,
+    SslKeyFile = 5,
+    SslCertFile = 6,
+    SslCaFile = 7,
+    SslCaPath = 8,
+    SslCipher = 9
+};
+
+struct ConnectionOptions {
+    static constexpr std::uint32_t kMaxPoolSize = 32;
+    static constexpr std::uint32_t kMaxPort = 65535;
+
+    bool auto_reconnect = true;
+    bool multi_statements = false;
+    std::uint32_t pool_size = 2;
+    std::uint32_t server_port = 3306;
+    bool ssl_enable = false;
+    std::string ssl_key_file;
+    std::string ssl_cert_file;
+    std::string ssl_ca_file;
+    std::string ssl_ca_path;
+    std::string ssl_cipher;
+
+    bool SetBool(OptionType type, bool value, std::string& err);
+    bool SetInt(OptionType type, std::int32_t value, std::string& err);
+    bool SetString(OptionType type, std::string_view value, std::string& err);
+};
+
+struct IniConnectionSpec {
+    std::string hostname;
+    std::string username;
+    std::string password;
+    std::string database;
+    ConnectionOptions options;
+};
+
+// Applies parsed INI entries into an IniConnectionSpec. Invalid boolean/numeric values emit warnings and retain defaults.
+bool ApplyIniEntries(const IniParseResult& parsed, IniConnectionSpec& out, std::string& err,
+                     std::vector<std::string>* warnings = nullptr);
+
+class Options {
+public:
+    static Options& Instance();
+
+    void Reset();
+
+    // Every instance lives until the plugin unloads (same as R41-4: no native destroys one).
+    // reached_warn_threshold is set once, on the call that makes kManyInstancesWarnAt instances live.
+    static constexpr std::size_t kManyInstancesWarnAt = 1000;
+    std::uint32_t Create(bool* reached_warn_threshold = nullptr);
+    bool Destroy(std::uint32_t id);
+    bool IsValid(std::uint32_t id) const;
+
+    bool SetBool(std::uint32_t id, OptionType type, bool value, std::string& err);
+    bool SetInt(std::uint32_t id, OptionType type, std::int32_t value, std::string& err);
+    bool SetString(std::uint32_t id, OptionType type, std::string_view value, std::string& err);
+
+    bool GetCopy(std::uint32_t id, ConnectionOptions& out) const;
+
+    bool SetGlobal(GlobalOption opt, bool value);
+    bool GetGlobal(GlobalOption opt) const;
+
+    static bool IsBoolOption(OptionType type);
+    static bool IsIntOption(OptionType type);
+    static bool IsStringOption(OptionType type);
+
+private:
+    Options();
+
+    mutable std::mutex mutex_;
+    IdPool pool_;
+    std::unordered_map<std::uint32_t, ConnectionOptions> instances_;
+    bool duplicate_connections_ = false;
+    bool duplicate_connection_warning_ = true;
+    bool many_instances_warned_ = false;
+};
+
+} // namespace mysqlplus

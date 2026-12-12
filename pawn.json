@@ -1,0 +1,32 @@
+{
+    "user": "Walter-Correa",
+    "repo": "SA-MP-MySQL-Plus",
+    "version": "1.0.0",
+    "dependencies": [
+        "sampctl/samp-stdlib"
+    ],
+    "resources": [
+        {
+            "name": "^SA-MP-MySQL-Plus-Windows\\.zip$",
+            "platform": "windows",
+            "archive": true,
+            "includes": [
+                "pawno/include"
+            ],
+            "plugins": [
+                "plugins/mysql\\.dll"
+            ]
+        },
+        {
+            "name": "^SA-MP-MySQL-Plus-Linux\\.zip$",
+            "platform": "linux",
+            "archive": true,
+            "includes": [
+                "pawno/include"
+            ],
+            "plugins": [
+                "plugins/mysql\\.so"
+            ]
+        }
+    ]
+}
