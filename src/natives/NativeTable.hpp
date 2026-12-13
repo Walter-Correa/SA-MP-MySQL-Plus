@@ -78,6 +78,28 @@ cell AMX_NATIVE_CALL orm_clear_vars(AMX* amx, cell* params);
 cell AMX_NATIVE_CALL orm_delvar(AMX* amx, cell* params);
 cell AMX_NATIVE_CALL orm_setkey(AMX* amx, cell* params);
 
+// Natives that R41-4 does not have
+cell AMX_NATIVE_CALL mysql_stmt_create(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_stmt_destroy(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_stmt_bind(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_stmt_tquery(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_stmt_pquery(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_stmt_query(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_transaction_create(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_transaction_add(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_transaction_add_stmt(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_transaction_commit(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_transaction_destroy(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_is_connected(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_get_statistic(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_destroy_options(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL cache_get_rows(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL cache_get_int(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL cache_get_float(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL cache_get_bool(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL cache_get_string(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL cache_is_null(AMX* amx, cell* params);
+
 } // namespace natives
 
 } // namespace mysqlplus

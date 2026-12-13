@@ -26,7 +26,12 @@ struct QueryOutcome {
     std::string err_msg;
     std::string sql;
     std::shared_ptr<ResultSet> result;
+    // Up to the first answer of the database, as in R41-4 (cache_get_query_exec_time).
     std::uint64_t exec_ns = 0;
+    // Everything: a reconnect before the query, the answer and all its rows (slow query log, statistics).
+    std::uint64_t total_ns = 0;
+    // There was no connection, so the database never saw the query.
+    bool not_sent = false;
 };
 
 struct QueryTask {

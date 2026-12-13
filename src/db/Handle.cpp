@@ -3,6 +3,7 @@
 #include "core/Logger.hpp"
 
 #include <errmsg.h>
+#include <algorithm>
 #include <chrono>
 
 namespace mysqlplus::db {
@@ -55,6 +56,7 @@ std::shared_ptr<Handle> Handle::Create(
             std::make_unique<Worker>(host, user, password, database, options));
     }
 
+    handle->tquery_worker_->EnableIdleCheck();
     std::string thread_err;
     if (!handle->tquery_worker_->StartAsync(main_ok, seed_errno, seed_error, thread_err)) {
         out_worker_alloc_failed = true;
@@ -79,6 +81,7 @@ std::shared_ptr<Handle> Handle::Create(
     }
     handle->last_worker_epoch_seen_.store(
         handle->tquery_worker_->ReconnectEpoch(), std::memory_order_release);
+    handle->reported_connected_ = main_ok;
 
     return handle;
 }
@@ -133,10 +136,12 @@ void Handle::NotifyWorkerIfMainDropped(bool main_attempted_network) {
     }
 }
 
-QueryOutcome Handle::ExecuteSync(std::string_view sql, bool want_data, std::string* movable_sql, bool back_to_back) {
+QueryOutcome Handle::ExecuteSync(std::string_view sql, bool want_data, std::string* movable_sql) {
     QueryOutcome aborted;
     if (ShouldAbortSyncOnWorkerState(aborted.err_no, aborted.err_msg)) {
         aborted.ok = false;
+        aborted.not_sent = true;
+        main_conn_->CountRefusedQuery();
         if (movable_sql && !movable_sql->empty()) {
             aborted.sql = std::move(*movable_sql);
         } else {
@@ -146,8 +151,10 @@ QueryOutcome Handle::ExecuteSync(std::string_view sql, bool want_data, std::stri
     }
     const bool check_pending = tquery_worker_ && tquery_worker_->IsCheckInProgress();
     bool attempted_network = false;
-    QueryOutcome out =
-        main_conn_->ExecuteQuery(sql, want_data, movable_sql, check_pending, &attempted_network, back_to_back);
+    const auto started = std::chrono::steady_clock::now();
+    QueryOutcome out = main_conn_->ExecuteQuery(sql, want_data, movable_sql, check_pending, &attempted_network);
+    sync_wait_us_ += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count());
     if (!out.ok) {
         NotifyWorkerIfMainDropped(attempted_network);
     }
@@ -156,6 +163,10 @@ QueryOutcome Handle::ExecuteSync(std::string_view sql, bool want_data, std::stri
 
 bool Handle::EscapeString(std::string_view src, std::string& dest) {
     return main_conn_->EscapeString(src, dest);
+}
+
+bool Handle::BackslashEscapes() const {
+    return main_conn_->BackslashEscapes();
 }
 
 bool Handle::SetCharset(std::string_view charset) {
@@ -246,6 +257,56 @@ std::uint32_t Handle::UnprocessedQueries() const {
         total += pw->UnprocessedCount();
     }
     return total;
+}
+
+bool Handle::IsConnected() const {
+    return !closed_ && tquery_worker_ && tquery_worker_->IsConnected();
+}
+
+bool Handle::IsDown() const {
+    return closed_ || !tquery_worker_ || tquery_worker_->IsDown();
+}
+
+bool Handle::PollStateChange(bool& out_connected) {
+    if (closed_) {
+        return false;
+    }
+    // Between the two states there is a short "reconnecting" one, which is not reported.
+    if (reported_connected_ ? !IsDown() : !IsConnected()) {
+        return false;
+    }
+    reported_connected_ = !reported_connected_;
+    out_connected = reported_connected_;
+    return true;
+}
+
+Handle::Statistics Handle::GetStatistics() const {
+    Statistics out;
+    std::uint64_t total_us = 0;
+    std::uint64_t timed = 0;
+    const auto add = [&](const ConnectionStats& s, std::uint64_t epoch) {
+        const std::uint32_t queries = s.queries.load(std::memory_order_relaxed);
+        out.queries += queries;
+        out.errors += s.errors.load(std::memory_order_relaxed);
+        out.max_us = std::max(out.max_us, s.max_us.load(std::memory_order_relaxed));
+        out.reconnects += epoch > 1u ? static_cast<std::uint32_t>(epoch - 1u) : 0u;
+        total_us += s.total_us.load(std::memory_order_relaxed);
+        timed += queries;
+    };
+    if (main_conn_) {
+        add(main_conn_->Stats(), main_conn_->ReconnectEpoch());
+    }
+    if (tquery_worker_ && tquery_worker_->Stats()) {
+        add(*tquery_worker_->Stats(), tquery_worker_->ReconnectEpoch());
+    }
+    for (const auto& pw : pool_workers_) {
+        if (pw->Stats()) {
+            add(*pw->Stats(), pw->ReconnectEpoch());
+        }
+    }
+    out.average_us = timed ? static_cast<std::uint32_t>(total_us / timed) : 0u;
+    out.wait_ms = static_cast<std::uint32_t>(sync_wait_us_ / 1000u);
+    return out;
 }
 
 void Handle::Close() {
@@ -372,6 +433,15 @@ std::shared_ptr<Handle> HandleManager::Get(std::uint32_t id) const {
     }
     auto it = handles_.find(id);
     return (it != handles_.end()) ? it->second : nullptr;
+}
+
+void HandleManager::PollStateChanges(std::vector<std::pair<std::shared_ptr<Handle>, bool>>& out) {
+    for (const auto& kv : handles_) {
+        bool connected = false;
+        if (kv.second->PollStateChange(connected)) {
+            out.emplace_back(kv.second, connected);
+        }
+    }
 }
 
 bool HandleManager::Close(std::uint32_t id) {

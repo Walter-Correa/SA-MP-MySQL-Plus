@@ -365,11 +365,46 @@ bool Connection::VerifyConnection() {
     if (timed_out) {
         had_failed_connect_atomic_.store(true, std::memory_order_release);
     }
+    trans_lost_ = (server_status_ & SERVER_STATUS_IN_TRANS) != 0;
     RecordDisconnectLocked(err_no, std::move(err_msg), timed_out);
     if (!options_.auto_reconnect || timed_out) {
         return false;
     }
     return OpenPhysicalConnection(true);
+}
+
+bool Connection::IsIdleConnectionDropped() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_.load(std::memory_order_acquire) || !connected_ || !mysql_) {
+        return false;
+    }
+    return IsIdleSocketUnhealthy(mysql_get_socket(mysql_));
+}
+
+void Connection::DropConnection() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (connected_) {
+        RecordDisconnectLocked(CR_SERVER_LOST, "connection closed by the plugin", false);
+    }
+}
+
+bool Connection::InTransaction() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return connected_ && (server_status_ & SERVER_STATUS_IN_TRANS) != 0;
+}
+
+void Connection::CountQueryLocked(bool ok, std::uint64_t total_ns) noexcept {
+    const auto relaxed = std::memory_order_relaxed;
+    stats_.queries.store(stats_.queries.load(relaxed) + 1u, relaxed);
+    if (!ok) {
+        stats_.errors.fetch_add(1u, relaxed);
+    }
+    const std::uint64_t us = total_ns / 1000u;
+    stats_.total_us.store(stats_.total_us.load(relaxed) + us, relaxed);
+    const std::uint32_t us32 = us > 0x7FFFFFFFu ? 0x7FFFFFFFu : static_cast<std::uint32_t>(us);
+    if (us32 > stats_.max_us.load(relaxed)) {
+        stats_.max_us.store(us32, relaxed);
+    }
 }
 
 std::chrono::steady_clock::time_point Connection::NextRetryAt() const noexcept {
@@ -1067,7 +1102,7 @@ bool Connection::TryReconnectWithBackoff(bool worker_check_pending) {
     return OpenPhysicalConnection(true);
 }
 
-bool Connection::EnsureReadyForQuery(bool worker_check_pending, bool* out_attempted_network, bool back_to_back) {
+bool Connection::EnsureReadyForQuery(bool worker_check_pending, bool* out_attempted_network) {
     if (out_attempted_network) {
         *out_attempted_network = false;
     }
@@ -1097,14 +1132,12 @@ bool Connection::EnsureReadyForQuery(bool worker_check_pending, bool* out_attemp
         return TryReconnectWithBackoff(worker_check_pending);
     }
 
-    // The idle-socket poll finds a connection the server closed while it sat idle (wait_timeout, KILL,
-    // restart). A worker query taken from the queue right after a successful one on the same connection,
-    // or the next statement of the same SQL file (back_to_back), has had no idle time, so the poll is
-    // skipped there; a close that lands in that gap fails the query the same way as a close during the
-    // previous query.
+    // The idle-socket poll finds a connection the server closed while it sat idle (wait_timeout, KILL, restart).
+    // It costs one system call per query, so a query that follows a successful one almost at once goes without it;
+    // a close in that gap fails the query the same way as a close during the previous one.
     const bool skip_idle_probe =
-        back_to_back && last_io_ok_at_.time_since_epoch().count() != 0 &&
-        (std::chrono::steady_clock::now() - last_io_ok_at_) < kBackToBackProbeSkip;
+        last_io_ok_at_.time_since_epoch().count() != 0 &&
+        (std::chrono::steady_clock::now() - last_io_ok_at_) < kIdleProbeSkip;
     last_io_ok_at_ = {};
     const my_socket sock = mysql_get_socket(mysql_);
     if (!skip_idle_probe && IsIdleSocketUnhealthy(sock)) {
@@ -1156,10 +1189,14 @@ QueryOutcome Connection::ExecuteQuery(
     bool want_data,
     std::string* movable_sql,
     bool worker_check_pending,
-    bool* out_attempted_network,
-    bool back_to_back) {
+    bool* out_attempted_network) {
 
     QueryOutcome outcome;
+    const auto started = std::chrono::steady_clock::now();
+    const auto elapsed_ns = [&started]() {
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
+    };
     std::lock_guard<std::mutex> lock(mutex_);
     ScopedIoConnection io_scope(this);
     if (out_attempted_network) {
@@ -1167,8 +1204,14 @@ QueryOutcome Connection::ExecuteQuery(
     }
 
     try {
-        if (!EnsureReadyForQuery(worker_check_pending, out_attempted_network, back_to_back)) {
+        const bool report_lost_transaction = trans_lost_;
+        if (report_lost_transaction) {
+            trans_lost_ = false;
+            PublishLastError(CR_SERVER_GONE_ERROR, "MySQL server has gone away");
+        }
+        if (report_lost_transaction || !EnsureReadyForQuery(worker_check_pending, out_attempted_network)) {
             outcome.ok = false;
+            outcome.not_sent = true;
             GetLastError(outcome.err_no, outcome.err_msg);
             if (outcome.err_no == 0) {
                 outcome.err_no = CR_SERVER_GONE_ERROR;
@@ -1181,6 +1224,8 @@ QueryOutcome Connection::ExecuteQuery(
             } else {
                 outcome.sql.assign(sql);
             }
+            outcome.total_ns = elapsed_ns();
+            CountRefusedQuery();
             return outcome;
         }
 
@@ -1206,7 +1251,8 @@ QueryOutcome Connection::ExecuteQuery(
             partial,
             must_close_conn,
             &failed_on_send,
-            movable_sql);
+            movable_sql,
+            &answer_wait_);
 
         if (must_close_conn) {
             RecordDisconnectLocked(err_no, err_msg, false);
@@ -1243,16 +1289,22 @@ QueryOutcome Connection::ExecuteQuery(
         }
 
         if (mysql_ && connected_) {
+            if (err_no == 1213u) {
+                // A deadlock undoes the whole transaction, but an error answer does not carry the new status.
+                mysql_->server_status &= ~static_cast<unsigned int>(SERVER_STATUS_IN_TRANS);
+            }
             server_status_ = mysql_->server_status;
             escape_no_backslash_ = (server_status_ & SERVER_STATUS_NO_BACKSLASH_ESCAPES) != 0;
         }
 
         outcome.exec_ns = exec_ns;
+        outcome.total_ns = elapsed_ns();
         outcome.err_no = err_no;
         outcome.err_msg = err_msg;
         outcome.partial_with_error = partial;
         outcome.result = std::move(rs);
         outcome.ok = (err_no == 0);
+        CountQueryLocked(outcome.ok, outcome.total_ns);
 
         if (outcome.ok) {
             last_io_ok_at_ = std::chrono::steady_clock::now();
@@ -1334,6 +1386,11 @@ QueryOutcome Connection::ExecuteQuery(
     }
 
     return outcome;
+}
+
+bool Connection::BackslashEscapes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !escape_no_backslash_;
 }
 
 bool Connection::EscapeString(std::string_view src, std::string& dest) {

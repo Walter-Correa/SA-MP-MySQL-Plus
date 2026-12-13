@@ -3,6 +3,7 @@
 #include "core/IdPool.hpp"
 
 #include <mysql.h>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -94,6 +95,22 @@ private:
     std::uint64_t cell_count_ = 0;
 };
 
+// A database on the same machine answers a short query in less time than the system takes to put this thread to sleep
+// and wake it up again. So the socket is checked for a few microseconds before the normal wait. When the answers
+// take longer (remote database, heavy queries), the check is skipped except for one query in kRetryEvery.
+class AnswerWait {
+public:
+    void Run(my_socket sock);
+
+private:
+    static constexpr std::chrono::microseconds kLimit{60};
+    static constexpr std::uint32_t kMaxMisses = 8;
+    static constexpr std::uint32_t kRetryEvery = 64;
+
+    std::uint32_t misses_ = 0;
+    std::uint32_t skipped_ = 0;
+};
+
 class ResultSet {
 public:
     ResultSet() = default;
@@ -119,7 +136,8 @@ public:
         bool& out_partial_with_error,
         bool& out_must_close_conn,
         bool* out_failed_on_send = nullptr,
-        std::string* steal_query_str = nullptr);
+        std::string* steal_query_str = nullptr,
+        AnswerWait* answer_wait = nullptr);
 
     // Creates an empty ResultSet (or appends sub-results) for merged/empty file caches.
     static std::shared_ptr<ResultSet> Merge(std::vector<std::shared_ptr<ResultSet>> parts);
@@ -154,6 +172,8 @@ public:
     bool IsAnyActive() const { return active_result_ != nullptr; }
     bool IsValid(std::uint32_t id) const;
     ResultSet* GetActive() const { return active_result_.get(); }
+    // Saved cache by id, or nullptr.
+    ResultSet* GetSaved(std::uint32_t id) const;
 
 private:
     CacheManager() = default;

@@ -1,3 +1,9 @@
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <poll.h>
+#endif
+
 #include "db/Result.hpp"
 
 #include <errmsg.h>
@@ -6,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <thread>
 
 namespace mysqlplus::db {
 
@@ -426,6 +433,34 @@ ResultMemoryBreakdown ResultSet::MeasureMemory() const noexcept {
     return out;
 }
 
+void AnswerWait::Run(my_socket sock) {
+    static const bool multi_core = std::thread::hardware_concurrency() > 1u;
+    if (!multi_core || (misses_ >= kMaxMisses && ++skipped_ % kRetryEvery != 0)) {
+        return;
+    }
+    const auto end = std::chrono::steady_clock::now() + kLimit;
+    do {
+#ifdef _WIN32
+        WSAPOLLFD pfd{};
+        pfd.fd = sock;
+        pfd.events = POLLRDNORM;
+        const int rc = ::WSAPoll(&pfd, 1, 0);
+#else
+        pollfd pfd{};
+        pfd.fd = sock;
+        pfd.events = POLLIN;
+        const int rc = ::poll(&pfd, 1, 0);
+#endif
+        if (rc != 0) {
+            misses_ = 0;
+            return;
+        }
+    } while (std::chrono::steady_clock::now() < end);
+    if (misses_ < kMaxMisses) {
+        ++misses_;
+    }
+}
+
 std::shared_ptr<ResultSet> ResultSet::ExecuteAndReadAll(
     MYSQL* conn,
     std::string_view query_str,
@@ -436,7 +471,8 @@ std::shared_ptr<ResultSet> ResultSet::ExecuteAndReadAll(
     bool& out_partial_with_error,
     bool& out_must_close_conn,
     bool* out_failed_on_send,
-    std::string* steal_query_str) {
+    std::string* steal_query_str,
+    AnswerWait* answer_wait) {
 
     out_exec_ns = 0;
     out_errno = 0;
@@ -456,7 +492,13 @@ std::shared_ptr<ResultSet> ResultSet::ExecuteAndReadAll(
 
     try {
         const auto t0 = std::chrono::steady_clock::now();
-        const int qrc = mysql_real_query(conn, query_str.data(), static_cast<unsigned long>(query_str.size()));
+        int qrc = mysql_send_query(conn, query_str.data(), static_cast<unsigned long>(query_str.size()));
+        if (qrc == 0) {
+            if (answer_wait) {
+                answer_wait->Run(mysql_get_socket(conn));
+            }
+            qrc = mysql_read_query_result(conn);
+        }
         const auto t1 = std::chrono::steady_clock::now();
         out_exec_ns = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
@@ -636,6 +678,11 @@ bool CacheManager::SetActive(std::uint32_t id) {
 void CacheManager::UnsetActive() {
     active_result_.reset();
     active_id_ = 0;
+}
+
+ResultSet* CacheManager::GetSaved(std::uint32_t id) const {
+    auto it = saved_.find(id);
+    return it != saved_.end() ? it->second.get() : nullptr;
 }
 
 bool CacheManager::IsValid(std::uint32_t id) const {

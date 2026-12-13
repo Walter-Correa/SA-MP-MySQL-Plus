@@ -191,6 +191,7 @@ void Options::Reset() {
     duplicate_connections_ = false;
     duplicate_connection_warning_ = true;
     many_instances_warned_ = false;
+    slow_query_ms_.store(0, std::memory_order_relaxed);
 }
 
 std::uint32_t Options::Create(bool* reached_warn_threshold) {
@@ -264,14 +265,17 @@ bool Options::GetCopy(std::uint32_t id, ConnectionOptions& out) const {
     return true;
 }
 
-bool Options::SetGlobal(GlobalOption opt, bool value) {
+bool Options::SetGlobal(GlobalOption opt, std::int32_t value) {
     std::lock_guard<std::mutex> lock(mutex_);
     switch (opt) {
         case GlobalOption::DuplicateConnections:
-            duplicate_connections_ = value;
+            duplicate_connections_ = value != 0;
             return true;
         case GlobalOption::DuplicateConnectionWarning:
-            duplicate_connection_warning_ = value;
+            duplicate_connection_warning_ = value != 0;
+            return true;
+        case GlobalOption::SlowQueryMs:
+            slow_query_ms_.store(value > 0 ? static_cast<std::uint32_t>(value) : 0u, std::memory_order_relaxed);
             return true;
         default:
             return false;

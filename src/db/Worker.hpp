@@ -19,6 +19,8 @@ namespace mysqlplus::db {
 class Worker {
 public:
     static constexpr std::size_t kMaxQueueSize = 65536u;
+    // How often an idle worker with the idle check looks at its socket.
+    static constexpr std::chrono::seconds kIdleCheckInterval{5};
 
     Worker(
         std::string host,
@@ -30,6 +32,10 @@ public:
 
     Worker(const Worker&) = delete;
     Worker& operator=(const Worker&) = delete;
+
+    // Notices a connection that the server closed while there are no queries, and connects again right away.
+    // Set before StartAsync.
+    void EnableIdleCheck() noexcept { idle_check_ = true; }
 
     // Launches the worker thread. If connect_now is true, the worker connects immediately on startup;
     // otherwise it seeds the initial error from main without another connection attempt.
@@ -75,6 +81,12 @@ public:
         }
     }
     void RequestCheckConnection();
+    // No connection, and at least one attempt to connect again failed (or is not allowed by AUTO_RECONNECT).
+    bool IsDown() const noexcept {
+        return conn_ && !conn_->IsConnectedAtomic() &&
+               (conn_->HadFailedConnectAtomic() || !conn_->ShouldAutoReconnect());
+    }
+    const ConnectionStats* Stats() const noexcept { return conn_ ? &conn_->Stats() : nullptr; }
     bool IsCheckInProgress() const noexcept {
         return check_in_progress_.load(std::memory_order_acquire);
     }
@@ -107,6 +119,7 @@ private:
     bool startup_connected_ = false;
     bool exited_ = false;
     bool check_requested_ = false;
+    bool idle_check_ = false;
     std::atomic<bool> check_in_progress_{false};
 
     std::atomic<std::uint32_t> unprocessed_{0};

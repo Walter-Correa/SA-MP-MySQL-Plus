@@ -12,7 +12,7 @@
 * `logs/plugins/mysql.log` has every message of the levels enabled with `mysql_log` (default `ERROR | WARNING`). `logs/errors.log` and `logs/warnings.log` get the errors and warnings with the prefix `[plugins/mysql]`. See [Getting Started](getting-started.md#7-logs).
 * `mysql_log(ALL)` adds INFO and DEBUG lines: every native call with its parameters and return value, and every query with its time. Use it while looking for a problem, then go back to `ERROR | WARNING`.
 * Right after `mysql_connect`, `mysql_errno(handle)` tells whether the connection worked (`0`).
-* Failed `mysql_tquery`/`mysql_pquery`/ORM queries call `OnQueryError(errorid, error[], callback[], query[], handle)`.
+* Failed background queries (`mysql_tquery`, `mysql_pquery`, statements, transactions, SQL files, ORM) call `OnQueryError(errorid, error[], callback[], query[], handle)`.
 
 ---
 
@@ -58,6 +58,9 @@ The log line is `error #<code> while executing query "<query>": <message>`.
 | `1064` | `You have an error in your SQL syntax; ...` | Check the text built by `mysql_format`. Use `%e` for every string from players. |
 | `1146` | `Table '<db>.<table>' doesn't exist` | Wrong table or database name. |
 | `1153` | `Got a packet bigger than 'max_allowed_packet' bytes` | The query is larger than `max_allowed_packet` of the database. |
+| `1213` | `Deadlock found when trying to get lock; try restarting transaction` | Two connections locked the same rows in a different order. A transaction sent with `mysql_transaction_commit` is repeated by the plugin; a single query is not. |
+| `2000` | `this statement ended the transaction by itself, so it and the ones before it are already saved` | A query of the transaction, such as a `CALL`, ran a `COMMIT` or changed a table. Take it out of the transaction. |
+| `2013` on `COMMIT` | In the log: `the connection was lost during COMMIT: the database may or may not have saved the transaction` | Check the data before sending the transaction again. |
 
 ---
 
@@ -67,12 +70,12 @@ The log line is `error #<code> while executing query "<query>": <message>`.
 | :--- | :--- |
 | `mysql_connect` returned a handle but nothing works | The handle is returned even when the connection fails. Check `mysql_errno(handle)` right after connecting. |
 | The callback is never called | The query failed (see `OnQueryError` and the log); the callback name is wrong (`callback "<name>" does not exist`); the format does not match the values (`parameter count does not match format specifier length`); or the script unloaded before the answer (INFO `Discarding callback ...`). |
-| `no active cache` | A cache native was called outside a query callback, after `cache_delete`, or after `mysql_query(..., false)`. |
+| `no active cache` | A cache native was called outside a query callback, after `cache_delete`, after a query that failed, or after `mysql_query(..., false)`, which gives no cache. |
 | `value 'NULL' is not a number` | The field is NULL. Check with `cache_is_value_null` or use `IFNULL(column, 0)` in the query. |
 | `duplicate connection detected` after `gmx` | The gamemode did not call `mysql_close` in `OnGameModeExit`. |
-| The server stops for a few seconds | A synchronous native (`mysql_query`, `mysql_query_file`, `mysql_connect`) waited for the database. See [Connection Behavior](connection-behavior.md#5-when-the-server-thread-waits). |
+| The server stops for a few seconds | A synchronous native (`mysql_query`, `mysql_stmt_query`, `mysql_query_file`, `mysql_connect`) waited for the database. See [Connection Behavior](connection-behavior.md#5-when-the-server-thread-waits). |
 | `SA-MP-MySQL-Plus is already active in this process (do not load in both plugins/ and components/). Skipping duplicate instance.` | The plugin was loaded twice on open.mp. Load it from one folder only. |
 | `Tried to register native which is already registered: mysql_...` | R41-4 is still loaded next to the open.mp component. Remove `"mysql"` from `pawn.legacy_plugins` in `config.json` and delete the old `plugins/mysql.dll` or `plugins/mysql.so`. |
-| Accented letters come back wrong | Call `mysql_set_charset("utf8mb4", handle)` (or the charset of your tables) after connecting. |
+| Accented letters come back wrong | After connecting, call `mysql_set_charset` with the charset of the text your players type, such as `latin1`, `cp1250` or `cp1251` ([FAQ 34](faq.md#34-which-charset-should-i-use)). |
 | A `mysql.ini` password with `#` or `;` fails | Put the value in double quotes, or have a space before a comment. See [Getting Started](getting-started.md#6-the-mysqlini-file). |
 | `errors.log` and `warnings.log` are empty after a restart | Without `log-core`, the plugin empties them when it starts. With the `log-core` of R41-4 loaded, `log-core` writes them. |

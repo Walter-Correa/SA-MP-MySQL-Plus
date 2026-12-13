@@ -69,13 +69,35 @@ const AMX_NATIVE_INFO kNativeList[] = {
     MYSQLPLUS_NATIVE_ENTRY(cache_warning_count),
     MYSQLPLUS_NATIVE_ENTRY(cache_get_query_exec_time),
     MYSQLPLUS_NATIVE_ENTRY(cache_get_query_string),
+
+    // Natives that R41-4 does not have
+    MYSQLPLUS_NATIVE_ENTRY(mysql_stmt_create),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_stmt_destroy),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_stmt_bind),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_stmt_tquery),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_stmt_pquery),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_stmt_query),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_transaction_create),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_transaction_add),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_transaction_add_stmt),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_transaction_commit),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_transaction_destroy),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_is_connected),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_get_statistic),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_destroy_options),
+    MYSQLPLUS_NATIVE_ENTRY(cache_get_rows),
+    MYSQLPLUS_NATIVE_ENTRY(cache_get_int),
+    MYSQLPLUS_NATIVE_ENTRY(cache_get_float),
+    MYSQLPLUS_NATIVE_ENTRY(cache_get_bool),
+    MYSQLPLUS_NATIVE_ENTRY(cache_get_string),
+    MYSQLPLUS_NATIVE_ENTRY(cache_is_null),
     {nullptr, nullptr}
 };
 
 #undef MYSQLPLUS_NATIVE_ENTRY
 
-static_assert((sizeof(kNativeList) / sizeof(kNativeList[0])) - 1 == 60,
-              "R41-4 compatibility requires exactly 60 natives");
+static_assert((sizeof(kNativeList) / sizeof(kNativeList[0])) - 1 == 60 + 20,
+              "the 60 natives of R41-4 plus the newer ones");
 
 } // namespace
 

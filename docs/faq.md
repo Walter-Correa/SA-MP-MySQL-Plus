@@ -21,7 +21,7 @@ Short answers to common questions, with links to the pages that have the details
 
 ### 2. "Plugin failed to load", "Function not registered" or "Run time error 19"
 * Load one MySQL plugin only. Remove any other `mysql` entry from `plugins` (SA-MP) or from `components/`/`plugins/` (open.mp).
-* Check the server log for ` >> plugin.mysql: SA-MP-MySQL-Plus v1.0.0 successfully loaded.`. Without that line the plugin did not load, so its natives are missing for every script.
+* Check the server log for ` >> plugin.mysql: SA-MP-MySQL-Plus v1.1.0 successfully loaded.`. Without that line the plugin did not load, so its natives are missing for every script.
 * Use the `a_mysql.inc` of this release. A script compiled with the R41-4 include also runs.
 
 ### 3. Which old files do I delete?
@@ -81,11 +81,13 @@ See [API Reference](api-reference.md#3-queries).
 Each kind of query runs on a different connection (main, query connection, pool). Session state — an open transaction, `SET NAMES`, user variables, `LAST_INSERT_ID()`, temporary tables, `PREPARE` — exists only on the connection that created it, and is lost when that connection reconnects. Use `cache_insert_id()` in the callback instead of `LAST_INSERT_ID()`.
 
 ### 17. How do I run a transaction?
-Send every statement with `mysql_tquery` on the same handle: `START TRANSACTION`, the changes, then `COMMIT`. Do not use `mysql_pquery` for it and do not mix in `mysql_query`, which use other connections.
+Use `mysql_transaction_create`, `mysql_transaction_add` and `mysql_transaction_commit` ([API Reference](api-reference.md#5-transactions)): the queries are saved together or not at all, and the callback says which.
+
+The R41-4 way also works: send `START TRANSACTION`, the changes and `COMMIT` with `mysql_tquery` on the same handle. It has no automatic `ROLLBACK`, so after an error the later queries are still saved. Do not use `mysql_pquery` for it and do not mix in `mysql_query`, which use other connections.
 
 ### 18. My callback did not run
-* The query failed: the callback is skipped and `OnQueryError` is called instead. `mysql_tquery_file` is the exception: its callback runs once at the end of the file.
-* `mysql_query` never calls `OnQueryError`: check its return value and `mysql_errno`.
+* The query failed: the callback is skipped and `OnQueryError` is called instead. There are two exceptions: `mysql_tquery_file` runs its callback once at the end of the file, and `mysql_transaction_commit` runs it with `success` `false`.
+* `mysql_query`, `mysql_stmt_query` and `mysql_query_file` never call `OnQueryError`: check its return value and `mysql_errno`.
 * A failed ORM query calls `OnQueryError` with the ORM callback name; the ORM callback is skipped.
 * `OnQueryError` receives the callback name and the query text, not the callback parameters. To know the player, put it in the query, for example `... /* playerid=%d */`.
 
@@ -105,6 +107,8 @@ With PawnPlus 1.5.3 on SA-MP 0.3.7-R3 and open.mp (component and legacy plugin, 
 
 ### 23. Queries are slow or the queue does not move
 * `mysql_unprocessed_queries(handle)` shows how many queries wait.
+* `mysql_global_options(SLOW_QUERY_MS, 200)` writes a WARNING for each query that takes 200 ms or more, with the script line that sent it (compile the script with `-d3`).
+* `mysql_get_statistic` gives the number of queries, the average and slowest time, and how long the server stood still for synchronous queries.
 * `SHOW PROCESSLIST` on the database shows what is running; a transaction left open blocks other queries on the same rows.
 * `1040` means the database ran out of connections: each handle uses `POOL_SIZE + 2`.
 * `mysql_log(ALL)` writes a line per native call and per query; use it only while looking for a problem.
@@ -120,19 +124,19 @@ The plugin sets no time limit on a running query. The database can: on MySQL, `S
 There is one active cache for the whole server. `mysql_query` with `use_cache = true` (the default) inside a callback replaces the callback's cache, even for another handle. Use `mysql_query(..., false)` when you do not need the result, or save the callback cache with `cache_save` and switch with `cache_set_active`. Every cache from `mysql_query` or `cache_save` stays in memory until `cache_delete`.
 
 ### 26. `no active cache`, `invalid row index` or cache id `0`
-* `no active cache`: a cache native ran outside a query callback, after `cache_delete`, or after `mysql_query(..., false)`.
+* `no active cache`: a cache native ran outside a query callback, after `cache_delete`, after a query that failed, or after `mysql_query(..., false)`, which gives no cache.
 * `invalid row index '<r>' (number of rows: '<n>')`: rows start at `0`; check `cache_num_rows()` first.
 * `mysql_query` returns `0` on error and with `use_cache = false`.
 
 ### 27. `cache_get_value_int` asks for three arguments
-It is `cache_get_value_int(row, "column", variable)`. It writes the value into `variable` and returns `1` on success, not the value.
+It is `cache_get_value_int(row, "column", variable)`. It writes the value into `variable` and returns `1` on success, not the value. To get the value as the return value, use `cache_get_int(row, "column")`.
 
 ### 28. `field '<name>' not found`
 Column names are matched exactly, including letter case. Give computed columns a name (`SELECT COUNT(*) AS total`). Quote column names with backticks; `'name'` in single quotes is a text value, not a column.
 
 ### 29. BIGINT, float and NULL
 * A number that does not fit in 32 bits makes `cache_get_value_*_int` fail and leaves the variable unchanged; read it as a string.
-* NULL: the string natives write the text `NULL`; the integer and float natives log `value 'NULL' is not a number`, return `0` and leave the variable unchanged. Check with `cache_is_value_null`, or use `IFNULL(column, 0)` in the query.
+* NULL: the string natives write the text `NULL`; the integer and float natives log `value 'NULL' is not a number`, return `0` and leave the variable unchanged. Check with `cache_is_value_null`, or use `IFNULL(column, 0)` in the query. `cache_get_int`, `cache_get_float`, `cache_get_bool` and `cache_get_string` give a default value for NULL.
 
 ### 30. Strings inside enums and packed strings
 The plugin writes at most `max_len` cells and never past the end of the script memory, but it cannot know the size of an array inside an enum. Pass the real size yourself, for example `cache_get_value_name(0, "name", g_Player[playerid][pName], 24)`.
@@ -150,6 +154,7 @@ Not on SA-MP 0.3.7-R3 and open.mp for Windows: bytes `0x80` to `0xFF` read from 
 * `%` and `_` are not escaped by `%e`: inside `LIKE` they still work as wildcards.
 * `MULTI_STATEMENTS` lets one query run several statements, which makes an injection worse; leave it off unless you need it.
 * `max_len` must be the real size of the destination. A destination that is too small fails the whole call (nothing is cut).
+* A statement with `?` parameters ([`mysql_stmt_create`](api-reference.md#4-statements-with-parameters)) does the escaping and the quotes for you and needs no destination array.
 
 ### 33. The query in the log has garbage in it
 The log shows the query text as the script passed it to the native, so the garbage was already in that text. The plugin does not change the text: 100,000 mixed queries on SA-MP and 100,000 on open.mp (`mysql_tquery`, `mysql_pquery`, `mysql_query` and ORM, with bytes `0x01` to `0xFF`) reached the database with no changed byte.
@@ -201,4 +206,4 @@ Yes. Handles belong to the server, not to a script: a filterscript can use the h
 `POOL_SIZE + 2` database connections and `POOL_SIZE + 1` threads. `POOL_SIZE` is `2` by default and at most `32`; in `mysql.ini` a larger value is lowered to `32` with a WARNING. See [Connection Behavior](connection-behavior.md#6-pool-size).
 
 ### 44. Does `mysql_init_options` use memory every time?
-Yes, a little. Every call creates a new option set that stays in memory until the plugin unloads, as in R41-4; in the tests each set added about 0.2 KB to the server. Create the options once when the script starts (for example in `OnGameModeInit`) and reuse the id; calling it before every connection, for example once per player, makes the sets add up. When scripts have created 1000 option sets, the plugin logs one WARNING. See [API Reference](api-reference.md#mysql_init_options).
+Yes, a little. Every call creates a new option set that stays in memory until `mysql_destroy_options` or until the plugin unloads (R41-4 has no native that destroys one); in the tests each set added about 0.2 KB to the server. Create the options once when the script starts (for example in `OnGameModeInit`) and reuse the id, or call `mysql_destroy_options` right after `mysql_connect`; calling it before every connection, for example once per player, makes the sets add up. When 1000 option sets exist at the same time, the plugin logs one WARNING. See [API Reference](api-reference.md#mysql_init_options).

@@ -10,6 +10,7 @@
 * **One file to install:** MariaDB Connector/C `3.4.11` and `{fmt}` are built into `mysql.dll`/`mysql.so`. No `libmariadb.dll`, no `log-core`, no Visual C++ runtime.
 * **SA-MP and open.mp:** a plugin for SA-MP `0.3.7-R2`, `0.3.7-R3` and `0.3.DL`, and an open.mp component (or legacy plugin).
 * **Connections that come back:** time limits on connecting, reconnecting after the database restarts, and a check of idle connections before each query.
+* **More than R41-4, when you want it:** queries with `?` parameters, transactions that are saved completely or not at all, natives that return the value they read, a callback for when the database goes down or comes back, a log of slow queries, and statistics. All optional.
 * **R41-4 bugs fixed:** `DELIMITER` in SQL files, `mysql.ini` passwords with `#` or `;`, a server crash on `%*d` in `mysql_format`, lost `mysql_tquery_file` callbacks and more.
 
 > [!TIP]
@@ -44,10 +45,14 @@
 | `mysql_tquery_file` callback (empty file, last statement failed) | ❌ Not called | ✅ Called once |
 | `mysql_pquery` with `POOL_SIZE` `0` | ❌ Query dropped | ✅ Runs on the `mysql_tquery` connection |
 | `mysql_escape_string` while disconnected | ❌ Fails | ✅ Escapes with the charset that was set |
+| Queries with `?` parameters | ❌ | ✅ `mysql_stmt_*`: escaped and quoted by the plugin |
+| Transactions with automatic `ROLLBACK` | ❌ | ✅ `mysql_transaction_*`, repeated after a deadlock |
+| Know when the database goes down or comes back | ❌ | ✅ `OnMySQLConnectionChange`, `mysql_is_connected` |
+| Log of slow queries with the script line | ❌ | ✅ `SLOW_QUERY_MS` |
 | Two databases on one host, different ports | ❌ Same handle | ✅ Two handles |
 | ORM float that is NaN | ❌ Error `1366` | ✅ Saved as `0` with a WARNING |
-| Memory for a 100,000-row result | 5164 KB | ✅ 4104 KB |
-| 100,000 `mysql_tquery` in a row | ✅ 5008 ms | ⚠️ 5082 ms |
+| Memory for a 100,000-row result | 5154 KB | ✅ 4112 KB |
+| 100,000 `mysql_tquery` in a row | 4900 ms | ✅ 4430 ms |
 | 3 hours of faults: database restarts, killed connections, `gmx` | ❌ Server crashed at a `gmx` | ✅ Ran the full 3 hours |
 | License | BSD 3-Clause | MPL-2.0 |
 
@@ -75,7 +80,7 @@
 * **[🔒 TLS](docs/tls.md)** — TLS options, what is checked, test results, `SSL_CIPHER` on Windows, login methods.
 
 ### Scripters
-* **[📚 API Reference](docs/api-reference.md)** — every native and callback: signature, return value, errors and an example; `mysql_format` specifiers; ORM.
+* **[📚 API Reference](docs/api-reference.md)** — every native and callback: signature, return value, errors and an example; `mysql_format` specifiers; ORM; statements with parameters and transactions.
 * **[❓ FAQ](docs/faq.md)** — short answers to common questions.
 
 ### Troubleshooting & Advanced
@@ -133,7 +138,7 @@ All keys and rules are in [Getting Started](docs/getting-started.md#6-the-mysqli
 The server console shows this line when the plugin loads:
 
 ```text
- >> plugin.mysql: SA-MP-MySQL-Plus v1.0.0 successfully loaded.
+ >> plugin.mysql: SA-MP-MySQL-Plus v1.1.0 successfully loaded.
 ```
 
 ### Basic Pawn Example
@@ -158,7 +163,7 @@ public OnGameModeInit()
         printf("MySQL connection failed: %s", error);
         return 1;
     }
-    mysql_set_charset("utf8mb4", g_Sql);
+    mysql_set_charset("utf8mb4", g_Sql); // or the charset of the text your players type: latin1, cp1251...
     return 1;
 }
 
@@ -202,22 +207,25 @@ public OnQueryError(errorid, const error[], const callback[], const query[], MyS
 ```
 
 > [!TIP]
-> Use `%e` in `mysql_format` for every string that comes from a player. [`Examples.pwn`](Examples.pwn) has more: `mysql.ini`, transactions, SQL files, saved caches, TLS options and ORM. It is also in the `gamemodes/` folder of the release archives.
+> Use `%e` in `mysql_format` for every string that comes from a player. A statement with `?` parameters does it for you. [`Examples.pwn`](Examples.pwn) has more: statements, transactions, `mysql.ini`, SQL files, saved caches, TLS options and ORM. It is also in the `gamemodes/` folder of the release archives.
 
 ---
 
-## Complete API Reference (Summary) — 60 Natives & 1 Callback
+## Complete API Reference (Summary) — 80 Natives & 2 Callbacks
 
 Signatures, return values, errors and examples are in **[docs/api-reference.md](docs/api-reference.md)** and [`a_mysql.inc`](a_mysql.inc):
 
-* **Connections & Options:** `mysql_connect`, `mysql_connect_file`, `mysql_close`, `mysql_unprocessed_queries`, `mysql_global_options` (`DUPLICATE_CONNECTIONS`, `DUPLICATE_CONNECTION_WARNING`), `mysql_init_options`, `mysql_set_option` (`AUTO_RECONNECT`, `MULTI_STATEMENTS`, `POOL_SIZE`, `SERVER_PORT`, `SSL_ENABLE`, `SSL_KEY_FILE`, `SSL_CERT_FILE`, `SSL_CA_FILE`, `SSL_CA_PATH`, `SSL_CIPHER`), `mysql_log`.
+* **Connections & Options:** `mysql_connect`, `mysql_connect_file`, `mysql_close`, `mysql_global_options` (`DUPLICATE_CONNECTIONS`, `DUPLICATE_CONNECTION_WARNING`, `SLOW_QUERY_MS`), `mysql_init_options`, `mysql_set_option` (`AUTO_RECONNECT`, `MULTI_STATEMENTS`, `POOL_SIZE`, `SERVER_PORT`, `SSL_ENABLE`, `SSL_KEY_FILE`, `SSL_CERT_FILE`, `SSL_CA_FILE`, `SSL_CA_PATH`, `SSL_CIPHER`), `mysql_destroy_options`, `mysql_log`.
+* **Connection State & Diagnostics:** `mysql_is_connected`, `mysql_unprocessed_queries`, `mysql_get_statistic`, `mysql_stat`, `mysql_errno`, `mysql_error`.
 * **Queries:** `mysql_tquery`, `mysql_pquery`, `mysql_query`, `mysql_tquery_file`, `mysql_query_file`.
-* **Errors, Strings & Charset:** `mysql_errno`, `mysql_error`, `mysql_escape_string`, `mysql_format`, `mysql_set_charset`, `mysql_get_charset`, `mysql_stat`.
-* **Cache Rows & Fields:** `cache_get_row_count`, `cache_get_field_count`, `cache_get_result_count`, `cache_get_field_name`, `cache_get_field_type`, `cache_set_result` (plus the `cache_num_rows`, `cache_num_fields` and `cache_num_results` stocks).
-* **Cache Values:** `cache_get_value_index`, `cache_get_value_index_int`, `cache_get_value_index_float`, `cache_get_value_index_bool`, `cache_is_value_index_null`, `cache_get_value_name`, `cache_get_value_name_int`, `cache_get_value_name_float`, `cache_get_value_name_bool`, `cache_is_value_name_null` (the two `_bool` names are aliases of the `_int` natives; plus the `cache_get_value`, `cache_get_value_int`, `cache_get_value_float`, `cache_get_value_bool` and `cache_is_value_null` macros).
+* **Statements with `?` Parameters:** `mysql_stmt_create`, `mysql_stmt_destroy`, `mysql_stmt_bind`, `mysql_stmt_tquery`, `mysql_stmt_pquery`, `mysql_stmt_query`.
+* **Transactions:** `mysql_transaction_create`, `mysql_transaction_add`, `mysql_transaction_add_stmt`, `mysql_transaction_commit`, `mysql_transaction_destroy`.
+* **Strings & Charset:** `mysql_format`, `mysql_escape_string`, `mysql_set_charset`, `mysql_get_charset`.
+* **Cache Rows & Fields:** `cache_get_rows`, `cache_get_row_count`, `cache_get_field_count`, `cache_get_result_count`, `cache_get_field_name`, `cache_get_field_type`, `cache_set_result` (plus the `cache_num_rows`, `cache_num_fields` and `cache_num_results` stocks).
+* **Cache Values:** `cache_get_int`, `cache_get_float`, `cache_get_bool`, `cache_get_string`, `cache_is_null`, `cache_get_value_index`, `cache_get_value_index_int`, `cache_get_value_index_float`, `cache_get_value_index_bool`, `cache_is_value_index_null`, `cache_get_value_name`, `cache_get_value_name_int`, `cache_get_value_name_float`, `cache_get_value_name_bool`, `cache_is_value_name_null` (the two `_bool` names are aliases of the `_int` natives; plus the `cache_get_value`, `cache_get_value_int`, `cache_get_value_float`, `cache_get_value_bool` and `cache_is_value_null` macros).
 * **Saved Caches & Query Info:** `cache_save`, `cache_delete`, `cache_set_active`, `cache_unset_active`, `cache_is_any_active`, `cache_is_valid`, `cache_affected_rows`, `cache_insert_id`, `cache_warning_count`, `cache_get_query_exec_time`, `cache_get_query_string`.
 * **ORM:** `orm_create`, `orm_destroy`, `orm_errno`, `orm_apply_cache`, `orm_select`, `orm_update`, `orm_insert`, `orm_delete`, `orm_load` (alias of `orm_select`), `orm_save`, `orm_addvar_int`, `orm_addvar_float`, `orm_addvar_string`, `orm_clear_vars`, `orm_delvar`, `orm_setkey`.
-* **Callback (`1`):** `OnQueryError(errorid, const error[], const callback[], const query[], MySQL:handle)`.
+* **Callbacks:** `OnQueryError(errorid, const error[], const callback[], const query[], MySQL:handle)`, `OnMySQLConnectionChange(MySQL:handle, bool:connected)`.
 
 ---
 
@@ -249,6 +257,16 @@ docker run --rm -v "${PWD}:/workspace" -w /workspace \
 
 <details>
 <summary>Show the version history</summary>
+
+### 1.1.0 — 13/12/2026
+- Optional natives next to the R41-4 API. Scripts, `.amx` files and `mysql.ini` from 1.0.0 and R41-4 work without changes:
+  - **Statements with `?` parameters** (`mysql_stmt_*`): the plugin escapes and quotes the values; no query array to size.
+  - **Transactions** (`mysql_transaction_*`): all the queries are saved or none, with automatic `ROLLBACK`, up to 3 attempts after a deadlock or a lost connection, queries that would save half of it (`ALTER`, `BEGIN`...) refused, and a callback that says whether it was saved.
+  - **Values as return values** (`cache_get_int`, `cache_get_float`, `cache_get_bool`, `cache_get_string`, `cache_is_null`, `cache_get_rows`): a default value for NULL, and saved caches read without making them active.
+  - **Connection state:** `OnMySQLConnectionChange` and `mysql_is_connected`. An idle `mysql_tquery` connection is checked every 5 seconds, so a lost database is noticed without a query.
+  - **Diagnostics:** `SLOW_QUERY_MS` logs slow queries with the script line that sent them; `mysql_get_statistic` counts queries, errors, times and reconnects.
+  - **`mysql_destroy_options`** frees an option set.
+- **Faster queries:** all 14 timed cases of the benchmark ran faster than R41-4 on the same machine: 100,000 `mysql_tquery` took 10% less time, 100,000 `mysql_pquery` 13% less and 20,000 `mysql_query` 10% less ([numbers](docs/under-the-hood.md#4-speed-and-memory-compared-with-r41-4)).
 
 ### 1.0.0 — 12/12/2026
 - First release of **SA-MP-MySQL-Plus**, a C++20 replacement for SA-MP-MySQL R41-4 with the same Pawn API:

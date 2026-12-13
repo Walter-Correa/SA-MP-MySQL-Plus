@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(SampMySQLPlus
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Modern 32-bit MySQL/MariaDB plugin and component for SA-MP and open.mp"
     LANGUAGES C CXX
 )
@@ -117,6 +117,7 @@ add_library(mysqlplus_core STATIC
     src/core/Options.cpp
     src/core/SqlFile.cpp
     src/core/SqlFormatter.cpp
+    src/core/SqlTemplate.cpp
 )
 
 target_include_directories(mysqlplus_core
@@ -157,6 +158,7 @@ add_library(mysqlplus_db STATIC
     src/db/Connection.cpp
     src/db/Handle.cpp
     src/db/Result.cpp
+    src/db/Transaction.cpp
     src/db/Worker.cpp
     src/orm/Orm.cpp
 )
@@ -211,6 +213,7 @@ if(MYSQLPLUS_BUILD_PLUGIN)
         src/natives/MysqlNatives.cpp
         src/natives/NativeTable.cpp
         src/natives/OrmNatives.cpp
+        src/natives/PlusNatives.cpp
         third_party/pawn-sdk/amxplugin.cpp
     )
 

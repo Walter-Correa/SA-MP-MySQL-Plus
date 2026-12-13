@@ -215,7 +215,7 @@ std::shared_ptr<Callback> Callback::Create(
     return std::make_shared<Callback>(amx, generation, cb_idx, std::move(cb_name), std::move(args));
 }
 
-bool Callback::Execute(bool* out_push_failed) const {
+bool Callback::Execute(bool* out_push_failed, const cell* first_arg) const {
     if (out_push_failed) {
         *out_push_failed = false;
     }
@@ -290,6 +290,12 @@ bool Callback::Execute(bool* out_push_failed) const {
             push_ok = false;
             break;
         }
+    }
+
+    if (push_ok && first_arg && amx_Push(amx_, *first_arg) != AMX_ERR_NONE) {
+        restore_stack_heap();
+        Logger::Instance().Log(LogLevel::Error, "failed to push parameter for callback '" + name_ + "'");
+        push_ok = false;
     }
 
     if (!push_ok) {

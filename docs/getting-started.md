@@ -67,7 +67,7 @@ The repository has a `pawn.json`. Add `Walter-Correa/SA-MP-MySQL-Plus` to the `d
 The server console prints:
 
 ```text
- >> plugin.mysql: SA-MP-MySQL-Plus v1.0.0 successfully loaded.
+ >> plugin.mysql: SA-MP-MySQL-Plus v1.1.0 successfully loaded.
 ```
 
 ---
@@ -167,6 +167,7 @@ Global options are set with `mysql_global_options`:
 | :--- | :--- | :--- |
 | `DUPLICATE_CONNECTIONS` | `false` | When `false`, connecting again with the same host, user, database and port returns the existing handle. When `true`, a new handle is opened. |
 | `DUPLICATE_CONNECTION_WARNING` | `true` | Log a WARNING when a duplicate connection returns the existing handle. |
+| `SLOW_QUERY_MS` | `0` (off) | Log a WARNING for each query that takes this many milliseconds or more, with the script line that sent it (compile the script with `-d3`). Not in R41-4. |
 
 ---
 
@@ -220,8 +221,8 @@ Line format:
 ```
 
 * **Levels:** `mysql_log(level)` with `NONE`, `DEBUG`, `INFO`, `WARNING`, `ERROR` or `ALL`, combined with `|`. The default is `ERROR | WARNING`.
-* **Script location:** messages caused by a native end with the call chain `(file.pwn:line -> file.pwn:line)` when the `.amx` was compiled with debug information (`-d3`); without it, no location is shown. `logcore_debuginfo 0` in `server.cfg` turns the location off.
-* **Time format:** SA-MP reads `logtimeformat` from `server.cfg`; open.mp reads `logging.timestamp_format` from `config.json`. Without one, the format is `%x %X`. An invalid format logs `Invalid log timestamp format; falling back to default '%x %X'.` and the default is used.
+* **Script location:** messages caused by a native end with the call chain `(file.pwn:line -> file.pwn:line)` when the `.amx` was compiled with debug information (`-d3`); without it, no location is shown. `logcore_debuginfo 0` in `server.cfg` turns the location off when the plugin is loaded from `plugins/`.
+* **Time format:** loaded from `plugins/`, the plugin reads `logtimeformat` from `server.cfg`; the open.mp component reads `logging.timestamp_format` from `config.json`. Without one, the format is `%x %X`. An invalid format logs `Invalid log timestamp format; falling back to default '%x %X'.` and the default is used.
 * **Cost:** the files are written by a background thread. `DEBUG` writes a line for every native call and `INFO` writes lines for every query and callback; enable them only to investigate a problem.
 * **Queue limit:** at most 16384 lines wait to be written. Lines beyond that are dropped and the file gets `logger dropped <N> log lines due to queue limit`.
 * **Your data in the log:** query text and string arguments are written as plain text and never used as a format, so `%` or `{}` in a player name cannot break the log.

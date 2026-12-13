@@ -192,8 +192,8 @@ cell AMX_NATIVE_CALL mysql_init_options(AMX* amx, cell* params) {
             Logger::Instance().LogNative(
                 LogLevel::Warning, amx, "mysql_init_options",
                 "scripts have created " + std::to_string(Options::kManyInstancesWarnAt) +
-                    " option sets, and each one stays in memory until the plugin unloads; "
-                    "create the options once and reuse the id");
+                    " option sets, and each one stays in memory until mysql_destroy_options; "
+                    "create the options once and reuse the id, or destroy them after mysql_connect");
         }
         if (Logger::Instance().IsEnabled(LogLevel::Info)) {
             Logger::Instance().Log(
@@ -257,7 +257,7 @@ cell AMX_NATIVE_CALL mysql_set_option(AMX* amx, cell* params) {
 cell AMX_NATIVE_CALL mysql_global_options(AMX* amx, cell* params) {
     return GuardNative<0>(amx, params, "mysql_global_options", 2, [&]() -> cell {
         const GlobalOption opt = static_cast<GlobalOption>(params[1]);
-        if (!Options::Instance().SetGlobal(opt, params[2] != 0)) {
+        if (!Options::Instance().SetGlobal(opt, static_cast<std::int32_t>(params[2]))) {
             Logger::Instance().LogNative(LogLevel::Error, amx, "mysql_global_options",
                                          "unknown option type '" + std::to_string(params[1]) + "'");
             return 0;
@@ -403,31 +403,7 @@ cell AMX_NATIVE_CALL mysql_query(AMX* amx, cell* params) {
             return 0;
         }
 
-        const bool use_cache = (params[3] != 0);
-        db::QueryOutcome outcome = handle->ExecuteSync(query_str, use_cache, &query_str);
-
-        if (outcome.err_no != 0) {
-            if (Logger::Instance().IsEnabled(LogLevel::Error)) {
-                const std::string trace = debug_trace::CaptureAndResolve(amx);
-                Logger::Instance().Log(LogLevel::Error, FormatQueryErrorLog(outcome), trace);
-            }
-            if (!(outcome.partial_with_error && use_cache && outcome.result)) {
-                if (use_cache) {
-                    db::CacheManager::Instance().UnsetActive();
-                }
-                LogDebugReturn(amx, "mysql_query", 0);
-                return 0;
-            }
-        }
-
-        cell ret_val = 0;
-        if (use_cache && outcome.result) {
-            ret_val = static_cast<cell>(
-                db::CacheManager::Instance().SavePersistentAndActivate(std::move(outcome.result)));
-        }
-
-        LogDebugReturn(amx, "mysql_query", ret_val);
-        return ret_val;
+        return RunSyncQuery(amx, *handle, std::move(query_str), params[3] != 0, "mysql_query");
     }, "dsd");
 }
 
@@ -504,20 +480,15 @@ cell AMX_NATIVE_CALL mysql_tquery_file(AMX* amx, cell* params) {
                 results.reserve(stmts->size());
             }
 
-            bool first = true;
             for (const std::string& stmt : *stmts) {
                 if (conn.IsCancelRequested()) {
                     return;
                 }
-                // The statements of one file follow each other on this connection with no idle time;
-                // from the second one on, the idle-socket check is skipped when the previous statement
-                // succeeded less than 10 ms ago (Connection::EnsureReadyForQuery).
-                db::QueryOutcome outcome =
-                    conn.ExecuteQuery(stmt, has_callback, nullptr, false, nullptr, /*back_to_back=*/!first);
-                first = false;
+                db::QueryOutcome outcome = conn.ExecuteQuery(stmt, has_callback);
                 if (conn.IsCancelRequested()) {
                     return;
                 }
+                PostSlowQuery(ctx, outcome, stmt);
                 if (outcome.err_no != 0) {
                     Dispatcher::Instance().Post([ctx,
                                                  err_no = outcome.err_no,
@@ -595,16 +566,13 @@ cell AMX_NATIVE_CALL mysql_query_file(AMX* amx, cell* params) {
             results.reserve(statements.size());
         }
 
-        bool first = true;
         for (auto& stmt : statements) {
             if (Logger::Instance().IsEnabled(LogLevel::Debug)) {
                 Logger::Instance().LogNative(LogLevel::Debug, amx, "mysql_query_file",
                                              "executing query '" + stmt + "'");
             }
-            // Same rule as mysql_tquery_file: from the second statement on, no idle-socket check when the
-            // previous statement succeeded less than 10 ms ago.
-            db::QueryOutcome outcome = handle->ExecuteSync(stmt, use_cache, nullptr, /*back_to_back=*/!first);
-            first = false;
+            db::QueryOutcome outcome = handle->ExecuteSync(stmt, use_cache);
+            ReportSlowSyncQuery(amx, outcome, stmt);
             if (outcome.err_no != 0) {
                 if (Logger::Instance().IsEnabled(LogLevel::Error)) {
                     const std::string trace = debug_trace::CaptureAndResolve(amx);

@@ -7,6 +7,7 @@
 * [3. Fixes over R41-4](#3-fixes-over-r41-4)
 * [4. Same as R41-4 (on purpose)](#4-same-as-r41-4-on-purpose)
 * [5. Scripts Older than R41](#5-scripts-older-than-r41)
+* [6. New Natives](#6-new-natives)
 
 ---
 
@@ -72,7 +73,7 @@ These were checked against R41-4 and kept, because scripts depend on them:
 * `mysql_connect` returns a valid handle even when the connection fails; check `mysql_errno`.
 * `mysql_query` does not call `OnQueryError`; check its return value and `mysql_errno`.
 * `mysql_tquery` keeps the order of queries and callbacks on one handle; `mysql_pquery` does not.
-* Callbacks get no active cache in ORM callbacks; after any callback the active cache is unset.
+* ORM callbacks have no active cache; after the callback of a query the active cache is unset.
 * Ids of handles, caches, options and ORM instances: the lowest free id starting at `1`.
 * Log levels `NONE = 0`, `DEBUG = 1`, `INFO = 2`, `WARNING = 4`, `ERROR = 8`; the default is `ERROR | WARNING`.
 * A query from a script that is not loaded by the server (for example a PawnPlus `amx_forked` copy) still runs and its callback is dropped. The plugin logs the WARNING `callback '<name>' ignored: calling AMX is not a loaded script` when the query is sent; R41-4 logs `CCallback::Execute - invalid AMX instance` when the answer arrives. ORM calls from such a script are refused.
@@ -83,3 +84,16 @@ These were checked against R41-4 and kept, because scripts depend on them:
 ## 5. Scripts Older than R41
 
 SA-MP-MySQL-Plus speaks only the R41 API. Scripts for R39 or R40 must be migrated first, the same way they would be for R41-4: `MySQL:` tags on handles, `mysql_tquery`/`mysql_pquery` instead of `mysql_function_query`, the `cache_get_value*` natives instead of `cache_get_field_content*`/`cache_get_row*`, and `cache_delete` for saved results.
+
+---
+
+## 6. New Natives
+
+The include also declares natives that R41-4 does not have. They are optional and change nothing in a script that does not use them. Each one is described in the [API Reference](api-reference.md).
+
+* **[Statements with `?` parameters](api-reference.md#4-statements-with-parameters):** `mysql_stmt_create`, `mysql_stmt_destroy`, `mysql_stmt_bind`, `mysql_stmt_tquery`, `mysql_stmt_pquery`, `mysql_stmt_query`.
+* **[Transactions](api-reference.md#5-transactions):** `mysql_transaction_create`, `mysql_transaction_add`, `mysql_transaction_add_stmt`, `mysql_transaction_commit`, `mysql_transaction_destroy`.
+* **[Values as return values](api-reference.md#values-as-return-values):** `cache_get_rows`, `cache_get_int`, `cache_get_float`, `cache_get_bool`, `cache_get_string`, `cache_is_null`.
+* **[Connections](api-reference.md#2-connections-and-options):** `mysql_is_connected`, `mysql_get_statistic`, `mysql_destroy_options`, the global option `SLOW_QUERY_MS` and the callback [`OnMySQLConnectionChange`](api-reference.md#onmysqlconnectionchange).
+
+If the compiler says that a symbol such as `cache_get_int` is already defined, your script has its own function with that name: rename it.

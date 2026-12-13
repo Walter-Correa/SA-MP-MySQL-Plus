@@ -1,5 +1,6 @@
 #include "amx/ScriptRegistry.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace mysqlplus {
@@ -97,6 +98,19 @@ std::shared_ptr<const debug_trace::ParsedDebugInfo> ScriptRegistry::GetOrLoadDeb
     it->second.debug_lookup_attempted = true;
     it->second.debug_info = std::move(parsed);
     return it->second.debug_info;
+}
+
+std::vector<std::pair<AMX*, std::uint64_t>> ScriptRegistry::Snapshot() const {
+    std::vector<std::pair<AMX*, std::uint64_t>> out;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        out.reserve(active_.size());
+        for (const auto& kv : active_) {
+            out.emplace_back(kv.first, kv.second.generation);
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    return out;
 }
 
 void ScriptRegistry::Clear() {

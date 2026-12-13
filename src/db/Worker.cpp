@@ -216,14 +216,11 @@ void Worker::ThreadMain(bool connect_now, unsigned int seed_errno, std::string s
         }
         cv_.notify_all();
 
-        // True when the previous loop pass ran a plain query; with no wait before the next task, that
-        // task is back to back with it (Connection::EnsureReadyForQuery).
-        bool prev_was_query = false;
         for (;;) {
             QueryTask task;
             bool do_verify = false;
             bool do_bg_reconnect = false;
-            bool waited = false;
+            bool do_idle_check = false;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 for (;;) {
@@ -252,26 +249,34 @@ void Worker::ThreadMain(bool connect_now, unsigned int seed_errno, std::string s
                             do_bg_reconnect = true;
                             break;
                         }
-                        waited = true;
                         cv_.wait_until(lock, next_at, [&] {
                             return stopping_ || !queue_.empty() || check_requested_;
                         });
                         continue;
                     }
-                    waited = true;
-                    cv_.wait(lock, [&] {
+                    const auto has_work = [&] {
                         return stopping_ || !queue_.empty() || check_requested_;
-                    });
+                    };
+                    if (!idle_check_) {
+                        cv_.wait(lock, has_work);
+                    } else if (!cv_.wait_for(lock, kIdleCheckInterval, has_work)) {
+                        do_idle_check = true;
+                        break;
+                    }
                 }
             }
 
-            const bool back_to_back = prev_was_query && !waited;
-            prev_was_query = false;
             if (do_verify) {
                 if (conn_) {
                     conn_->VerifyConnection();
                 }
                 check_in_progress_.store(false, std::memory_order_release);
+                continue;
+            }
+            if (do_idle_check) {
+                if (conn_ && conn_->IsIdleConnectionDropped()) {
+                    conn_->VerifyConnection();
+                }
                 continue;
             }
             if (do_bg_reconnect) {
@@ -315,7 +320,7 @@ void Worker::ThreadMain(bool connect_now, unsigned int seed_errno, std::string s
             } else {
                 QueryOutcome outcome;
                 try {
-                    outcome = conn_->ExecuteQuery(task.sql, task.want_data, &task.sql, false, nullptr, back_to_back);
+                    outcome = conn_->ExecuteQuery(task.sql, task.want_data, &task.sql);
                 } catch (const std::exception& ex) {
                     outcome.ok = false;
                     outcome.err_no = CR_UNKNOWN_ERROR;
@@ -328,7 +333,6 @@ void Worker::ThreadMain(bool connect_now, unsigned int seed_errno, std::string s
                     outcome.sql = std::move(task.sql);
                 }
 
-                prev_was_query = true;
                 if (task.on_complete) {
                     try {
                         task.on_complete(std::move(outcome));

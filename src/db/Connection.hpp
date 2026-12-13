@@ -14,6 +14,15 @@
 
 namespace mysqlplus::db {
 
+// Read from the server thread. Except for errors, written only under the connection mutex, so plain loads and stores
+// are enough.
+struct ConnectionStats {
+    std::atomic<std::uint32_t> queries{0};
+    std::atomic<std::uint32_t> errors{0}; // includes queries that were never sent because the database was offline
+    std::atomic<std::uint32_t> max_us{0};
+    std::atomic<std::uint64_t> total_us{0};
+};
+
 class Connection {
 public:
     Connection(
@@ -70,6 +79,12 @@ public:
 
     bool TryBackgroundReconnect();
     bool VerifyConnection();
+    // Connected, but the server already closed the socket (restart, KILL, wait_timeout). No network traffic.
+    bool IsIdleConnectionDropped();
+    // Closes the physical connection; with AUTO_RECONNECT the next query connects again.
+    void DropConnection();
+    // State reported by the server with the last answer of this connection.
+    bool InTransaction() const;
     std::chrono::steady_clock::time_point NextRetryAt() const noexcept;
     void ResetBackoffForWorkerRecovery();
     void SetLastError(unsigned int err_no, std::string err_msg);
@@ -79,10 +94,11 @@ public:
         bool want_data,
         std::string* steal_sql = nullptr,
         bool worker_check_pending = false,
-        bool* out_attempted_network = nullptr,
-        bool back_to_back = false);
+        bool* out_attempted_network = nullptr);
 
     bool EscapeString(std::string_view src, std::string& dest);
+    // False when the session uses the NO_BACKSLASH_ESCAPES sql_mode.
+    bool BackslashEscapes() const;
     bool SetCharset(std::string_view charset, bool& out_should_propagate);
     bool GetCharset(std::string& out_charset) const;
     bool GetStatus(
@@ -90,6 +106,11 @@ public:
         bool worker_check_pending = false,
         bool* out_attempted_network = nullptr);
     void GetLastError(unsigned int& out_errno, std::string& out_error) const;
+
+    const ConnectionStats& Stats() const noexcept { return stats_; }
+    // For a query that the plugin refused because the database is offline.
+    void CountRefusedQuery() noexcept { stats_.errors.fetch_add(1u, std::memory_order_relaxed); }
+    static bool IsTransportDisconnectError(unsigned int err_no);
 
     static bool ApplyTcpKeepalive(std::uintptr_t socket_fd);
 
@@ -102,27 +123,25 @@ public:
 
 private:
     bool OpenPhysicalConnection(bool is_reconnect);
-    bool EnsureReadyForQuery(bool worker_check_pending, bool* out_attempted_network, bool back_to_back = false);
+    bool EnsureReadyForQuery(bool worker_check_pending, bool* out_attempted_network);
     bool TryReconnectWithBackoff(bool worker_check_pending);
     bool ApplyCharsetOnConnectedMysql(MYSQL* conn, std::string_view charset_name);
     void ClosePhysicalLocked();
     void RecordDisconnectLocked(unsigned int err_no, std::string err_msg, bool advance_backoff);
     void RecordRetryBackoffLocked(unsigned int err_no, std::chrono::steady_clock::time_point now);
     void PublishLastError(unsigned int err_no, std::string err_msg);
+    void CountQueryLocked(bool ok, std::uint64_t total_ns) noexcept;
     bool SyncPendingCharsetStateLocked();
     void ConsumePendingCharsetLocked();
     bool HasIoDeadlineExpiredLocked() const noexcept;
     static bool IsIdleSocketUnhealthy(my_socket sock);
-    static bool IsTransportDisconnectError(unsigned int err_no);
     static bool IsPermanentConnectError(unsigned int err_no);
     static bool IsImmediateRetryError(unsigned int err_no, bool was_in_trans);
     static int IoWaitCallback(my_socket sock, my_bool is_read, int timeout_ms);
 
     static constexpr unsigned int kInitialConnectTimeoutSec = 10u;
-    // A worker query that follows a successful one with no wait in between, and a statement of an SQL file
-    // that follows a successful statement of that file, skip the idle-socket poll when the previous
-    // one ended less than this long ago (see EnsureReadyForQuery).
-    static constexpr std::chrono::milliseconds kBackToBackProbeSkip{10};
+    // A query that starts this soon after a successful one skips the idle-socket poll (see EnsureReadyForQuery).
+    static constexpr std::chrono::microseconds kIdleProbeSkip{250};
     static constexpr unsigned int kReconnectTimeoutSec = 5u;
     static constexpr unsigned int kPingTimeoutSec = 5u;
     static constexpr unsigned int kPermanentErrorBackoffSec = 30u;
@@ -161,6 +180,12 @@ private:
     std::string escape_charset_{"latin1"};
     bool escape_no_backslash_ = false;
     unsigned int server_status_ = 0;
+    // VerifyConnection found the connection lost with a transaction open. The next query must fail once, so the
+    // script knows, instead of running alone outside the transaction.
+    bool trans_lost_ = false;
+
+    ConnectionStats stats_;
+    AnswerWait answer_wait_;
 
     unsigned int last_errno_ = 0;
     std::string last_error_;

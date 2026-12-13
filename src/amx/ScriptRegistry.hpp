@@ -7,6 +7,8 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace mysqlplus {
 
@@ -26,6 +28,9 @@ public:
 
     // Checks if amx is currently active with the exact given generation.
     bool IsValid(AMX* amx, std::uint64_t generation) const;
+
+    // Every loaded script with its generation, in load order.
+    std::vector<std::pair<AMX*, std::uint64_t>> Snapshot() const;
 
     // Lazily loads (at most once per script registration) and returns debug info for an active AMX.
     // Must be called from the server main thread.

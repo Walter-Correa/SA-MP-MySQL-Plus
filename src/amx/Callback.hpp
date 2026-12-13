@@ -51,7 +51,8 @@ public:
         std::string& out_err_msg,
         std::uint64_t known_generation = 0);
 
-    bool Execute(bool* out_push_failed = nullptr) const;
+    // first_arg, when given, goes before the parameters of the format (mysql_transaction_commit).
+    bool Execute(bool* out_push_failed = nullptr, const cell* first_arg = nullptr) const;
 
     AMX* Amx() const { return amx_; }
     std::uint64_t Generation() const { return generation_; }

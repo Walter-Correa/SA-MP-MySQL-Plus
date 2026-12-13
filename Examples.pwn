@@ -1,5 +1,5 @@
 /*
- * SA-MP-MySQL-Plus 1.0.0 - Examples.pwn
+ * SA-MP-MySQL-Plus 1.1.0 - Examples.pwn
  *
  * A complete gamemode that uses every native of a_mysql.inc the way a real server would:
  *
@@ -15,6 +15,9 @@
  *   10. Several statements in one query (MULTI_STATEMENTS)
  *   11. Player accounts with the ORM: load, register, log in, save
  *   12. ORM with an existing result (orm_apply_cache) and orm_delete
+ *   13. Statements with ? parameters, and natives that return the value they read
+ *   14. A transaction that is saved completely or not at all (mysql_transaction_*)
+ *   15. Connection state, slow queries and statistics
  *
  * Requirements
  *   - SA-MP 0.3.7 (plugins/mysql.dll or mysql.so) or open.mp (components/mysql.dll or mysql.so).
@@ -26,7 +29,8 @@
  *   - The tables ex_players and ex_transfers are created when they do not exist.
  *   - Demo_Run() runs every example once and prints the results to the server console, so you can follow
  *     them without connecting a player. Every line starts with "[Examples]". The last line is
- *     "[Examples] all 12 examples finished". Running it again is safe: nothing is duplicated.
+ *     "[Examples] all 15 examples finished". Running it again is safe: no account is duplicated and each run
+ *     adds its transfers to ex_transfers.
  *   - Players who connect get an account (ex_players) that is saved when they leave. /top lists the
  *     best scores.
  *
@@ -56,7 +60,7 @@
 // One slot after the last player id: the startup demo uses it as a "virtual player",
 // so it never touches the data of a real player (players stay connected across gmx).
 #define DEMO_SLOT       MAX_PLAYERS
-#define DEMO_TOTAL      12
+#define DEMO_TOTAL      15
 
 new MySQL:g_Db = MYSQL_INVALID_HANDLE;      // gameplay queries
 new MySQL:g_LogDb = MYSQL_INVALID_HANDLE;   // reports and logs, so they never wait behind gameplay queries
@@ -81,6 +85,10 @@ new g_RaceCheck[MAX_PLAYERS + 1];
 // Result of the last leaderboard query, kept after its callback (see section 7).
 new Cache:g_TopCache = MYSQL_INVALID_CACHE;
 new g_TopLoadedAt;
+
+// Statements with ? parameters: created once, used many times (see section 13).
+new MySQLStmt:g_FindStmt = MYSQL_INVALID_STMT;
+new MySQLStmt:g_MoneyStmt = MYSQL_INVALID_STMT;
 
 new g_DemoDone;
 new g_ParallelLeft;
@@ -109,7 +117,7 @@ Demo_Finished(const example[])
 
 MySQLOpt:Db_CreateOptions(pool_size, bool:multi_statements)
 {
-	// Create option sets once and reuse them: an option set stays in memory until the plugin unloads.
+	// An option set stays in memory until mysql_destroy_options (or until the plugin unloads).
 	new MySQLOpt:options = mysql_init_options();
 	mysql_set_option(options, SERVER_PORT, 3306);
 	mysql_set_option(options, AUTO_RECONNECT, true);
@@ -127,8 +135,13 @@ bool:Db_Connect()
 	// mysql_connect would return the first handle.
 	mysql_global_options(DUPLICATE_CONNECTIONS, true);
 
-	// 4 pool connections for mysql_pquery (section 8).
-	g_Db = mysql_connect(MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, Db_CreateOptions(4, false));
+	// A query that takes 250 ms or more logs a WARNING with the script line that sent it (section 15).
+	mysql_global_options(SLOW_QUERY_MS, 250);
+
+	// 4 pool connections for mysql_pquery (section 8). The handle keeps its options after they are destroyed.
+	new MySQLOpt:options = Db_CreateOptions(4, false);
+	g_Db = mysql_connect(MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, options);
+	mysql_destroy_options(options);
 
 	// A handle is returned even when the connection fails: always check mysql_errno.
 	if (g_Db == MYSQL_INVALID_HANDLE || mysql_errno(g_Db) != 0)
@@ -139,7 +152,8 @@ bool:Db_Connect()
 		return false;
 	}
 
-	// utf8mb4 keeps every character a player can type. Set it before the first query.
+	// The charset of the text the script sends. Player names have only ASCII characters, so utf8mb4 works here; for
+	// chat text with accents use latin1, cp1251... (docs/faq.md, question 34). Set it before the first query.
 	mysql_set_charset("utf8mb4", g_Db);
 
 	new charset[32], status[256];
@@ -149,7 +163,9 @@ bool:Db_Connect()
 	printf("[Examples] server status: %s", status);
 
 	// The report handle: no pool, several statements allowed in one query (section 10).
-	g_LogDb = mysql_connect(MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, Db_CreateOptions(0, true));
+	options = Db_CreateOptions(0, true);
+	g_LogDb = mysql_connect(MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, options);
+	mysql_destroy_options(options);
 	if (mysql_errno(g_LogDb) != 0)
 	{
 		printf("[Examples] the report connection failed (error %d)", mysql_errno(g_LogDb));
@@ -181,7 +197,7 @@ stock MySQLOpt:Db_CreateTlsOptions()
 	mysql_set_option(options, SSL_CERT_FILE, "tls_certs/client-cert.pem");
 	mysql_set_option(options, SSL_KEY_FILE, "tls_certs/client-key.pem");
 	mysql_set_option(options, SSL_CA_PATH, "tls_certs");
-	mysql_set_option(options, SSL_CIPHER, "ECDHE-RSA-AES256-GCM-SHA384");
+	mysql_set_option(options, SSL_CIPHER, ""); // empty: the best one that both sides have
 	return options;
 }
 
@@ -547,7 +563,8 @@ public OnParallelCount(const what[])
 // -----------------------------------------------------------------------------
 
 // mysql_tquery runs the queries of a handle one after another, in the order they were sent,
-// on the same connection: that is what a transaction needs.
+// on the same connection: that is what a transaction needs. This is the R41-4 way; section 14 does the
+// same with an automatic ROLLBACK and a callback that says whether it was saved.
 Demo_Transfer(const from_name[], const to_name[], amount)
 {
 	new query[256];
@@ -557,12 +574,16 @@ Demo_Transfer(const from_name[], const to_name[], amount)
 		"UPDATE ex_players SET money = money - %d WHERE name = '%e' AND money >= %d", amount, from_name, amount);
 	mysql_tquery(g_Db, query);
 
+	// When the payer did not have the money, the next two queries change nothing. A user variable exists only
+	// on the connection that created it, and mysql_tquery always uses the same one.
+	mysql_tquery(g_Db, "SET @paid = ROW_COUNT()");
+
 	mysql_format(g_Db, query, sizeof(query),
-		"UPDATE ex_players SET money = money + %d WHERE name = '%e'", amount, to_name);
+		"UPDATE ex_players SET money = money + %d WHERE name = '%e' AND @paid > 0", amount, to_name);
 	mysql_tquery(g_Db, query);
 
 	mysql_format(g_Db, query, sizeof(query),
-		"INSERT INTO ex_transfers (from_id, to_id, amount) SELECT a.id, b.id, %d FROM ex_players a, ex_players b WHERE a.name = '%e' AND b.name = '%e'",
+		"INSERT INTO ex_transfers (from_id, to_id, amount) SELECT a.id, b.id, %d FROM ex_players a, ex_players b WHERE a.name = '%e' AND b.name = '%e' AND @paid > 0",
 		amount, from_name, to_name);
 	mysql_tquery(g_Db, query, "OnTransferLogged", "ssd", from_name, to_name, amount);
 
@@ -572,6 +593,11 @@ Demo_Transfer(const from_name[], const to_name[], amount)
 forward OnTransferLogged(const from_name[], const to_name[], amount);
 public OnTransferLogged(const from_name[], const to_name[], amount)
 {
+	if (cache_affected_rows() == 0)
+	{
+		printf("[Examples] %s does not have $%d: nothing was transferred", from_name, amount);
+		return 1;
+	}
 	printf("[Examples] transfer #%d: %s paid %d to %s", cache_insert_id(), from_name, amount, to_name);
 	return 1;
 }
@@ -820,7 +846,158 @@ public OnTempDeleted()
 	orm_destroy(g_TempOrm);
 	g_TempOrm = MYSQL_INVALID_ORM;
 	Demo_Finished("ORM with an existing result");
+
+	Demo_Statement();
 	return 1;
+}
+
+// -----------------------------------------------------------------------------
+// 13. Statements with ? parameters, and natives that return the value they read
+// -----------------------------------------------------------------------------
+
+// Called once at startup. The plugin escapes and quotes the values: no %e, no quotes, no query array.
+Statements_Create()
+{
+	g_FindStmt = mysql_stmt_create(g_Db,
+		"SELECT id, name, money, health, is_vip, last_login FROM ex_players WHERE score >= ? AND name <> ? ORDER BY score DESC LIMIT ?");
+	g_MoneyStmt = mysql_stmt_create(g_Db, "UPDATE ex_players SET money = money + ? WHERE name = ?");
+}
+
+Demo_Statement()
+{
+	// One letter per "?": d = integer, s = string (also f = float, b = bool, u = unsigned, n = NULL).
+	mysql_stmt_bind(g_FindStmt, "dsd", 50, "O'Reilly", 3);
+	mysql_stmt_tquery(g_FindStmt, "OnPlayersFound", "d", 50);
+}
+
+forward OnPlayersFound(min_score);
+public OnPlayersFound(min_score)
+{
+	new rows = cache_get_rows();
+	printf("[Examples] %d player(s) with %d points or more:", rows, min_score);
+	for (new r = 0; r < rows; r++)
+	{
+		// The value is the return value. NULL gives the default, here "never".
+		new name[MAX_PLAYER_NAME], last_login[24];
+		cache_get_string(r, "name", name);
+		cache_get_string(r, "last_login", last_login, sizeof(last_login), "never");
+		printf("[Examples]   %s: $%d, health %.1f, VIP %d, last login %s", name,
+			cache_get_int(r, "money"), cache_get_float(r, "health", 100.0), cache_get_bool(r, "is_vip"), last_login);
+	}
+	if (rows > 0 && cache_is_null(0, "last_login"))
+	{
+		print("[Examples]   the first one never logged in");
+	}
+
+	// The same statement with other values, and one that is used only once. mysql_stmt_query waits
+	// for the answer like mysql_query; mysql_stmt_pquery runs in the pool like mysql_pquery.
+	new MySQLStmt:count = mysql_stmt_create(g_Db, "SELECT COUNT(*) AS total FROM ex_players WHERE health > ?");
+	mysql_stmt_bind(count, "f", 50.0);
+	new Cache:result = mysql_stmt_query(count);
+	printf("[Examples] %d player(s) with more than 50.0 health", cache_get_int(0, "total", 0, result));
+	cache_delete(result);
+
+	mysql_stmt_bind(count, "f", 99.5);
+	mysql_stmt_pquery(count, "OnHealthyCounted");
+	mysql_stmt_destroy(count); // the query above was already sent
+	return 1;
+}
+
+forward OnHealthyCounted();
+public OnHealthyCounted()
+{
+	printf("[Examples] %d player(s) with more than 99.5 health", cache_get_int(0, "total"));
+	Demo_Finished("statements with parameters");
+
+	Demo_Purchase("Alice", "Carol", 10);
+	return 1;
+}
+
+// -----------------------------------------------------------------------------
+// 14. A transaction that is saved completely or not at all (mysql_transaction_*)
+// -----------------------------------------------------------------------------
+
+// The buyer pays, the seller receives and the sale is written down: all three, or none of them.
+// An UPDATE that finds no row is not an error, so check the money of the buyer before calling this.
+Demo_Purchase(const buyer[], const seller[], price)
+{
+	new MySQLTransaction:sale = mysql_transaction_create(g_Db);
+
+	mysql_stmt_bind(g_MoneyStmt, "ds", -price, buyer);
+	mysql_transaction_add_stmt(sale, g_MoneyStmt);
+
+	mysql_stmt_bind(g_MoneyStmt, "ds", price, seller);
+	mysql_transaction_add_stmt(sale, g_MoneyStmt);
+
+	// Queries built with mysql_format work too.
+	new query[256];
+	mysql_format(g_Db, query, sizeof(query),
+		"INSERT INTO ex_transfers (from_id, to_id, amount) SELECT a.id, b.id, %d FROM ex_players a, ex_players b WHERE a.name = '%e' AND b.name = '%e'",
+		price, buyer, seller);
+	mysql_transaction_add(sale, query);
+
+	if (price <= 0)
+	{
+		// Nothing was sent yet: giving up here costs nothing.
+		mysql_transaction_destroy(sale);
+		return;
+	}
+	mysql_transaction_commit(sale, "OnPurchaseFinished", "ssd", buyer, seller, price);
+}
+
+// Called in both cases. When a query fails, OnQueryError is called first and nothing was saved.
+forward OnPurchaseFinished(bool:success, const buyer[], const seller[], price);
+public OnPurchaseFinished(bool:success, const buyer[], const seller[], price)
+{
+	if (!success)
+	{
+		printf("[Examples] %s could not buy from %s: nothing was charged", buyer, seller);
+		return 1;
+	}
+	// One result per query of the transaction: the third one is the INSERT.
+	cache_set_result(2);
+	printf("[Examples] %s paid $%d to %s: sale #%d", buyer, price, seller, cache_insert_id());
+	Demo_Finished("all-or-nothing transaction");
+
+	Demo_Diagnostics();
+	return 1;
+}
+
+// -----------------------------------------------------------------------------
+// 15. Connection state, slow queries and statistics
+// -----------------------------------------------------------------------------
+
+// Called when the database goes away and when it comes back.
+public OnMySQLConnectionChange(MySQL:handle, bool:connected)
+{
+	if (handle != g_Db)
+	{
+		return 1;
+	}
+	if (connected)
+	{
+		SendClientMessageToAll(COLOR_INFO, "The database is back. Your progress is being saved again.");
+	}
+	else
+	{
+		SendClientMessageToAll(COLOR_INFO, "The database is offline. Please wait before trading.");
+	}
+	return 1;
+}
+
+Demo_Diagnostics()
+{
+	if (!mysql_is_connected(g_Db))
+	{
+		return;
+	}
+	printf("[Examples] %d queries, %d error(s), %d reconnect(s)",
+		mysql_get_statistic(MYSQL_STAT_QUERIES, g_Db), mysql_get_statistic(MYSQL_STAT_ERRORS, g_Db),
+		mysql_get_statistic(MYSQL_STAT_RECONNECTS, g_Db));
+	printf("[Examples] query time: average %d us, slowest %d us; the server waited %d ms for the database",
+		mysql_get_statistic(MYSQL_STAT_AVERAGE_US, g_Db), mysql_get_statistic(MYSQL_STAT_MAX_US, g_Db),
+		mysql_get_statistic(MYSQL_STAT_SERVER_WAIT_MS, g_Db));
+	Demo_Finished("connection state and statistics");
 }
 
 // -----------------------------------------------------------------------------
@@ -845,6 +1022,7 @@ public OnGameModeInit()
 	{
 		return 1;
 	}
+	Statements_Create();
 	Demo_Run();
 	return 1;
 }
@@ -860,6 +1038,7 @@ public OnGameModeExit()
 		cache_delete(g_TopCache);
 		g_TopCache = MYSQL_INVALID_CACHE;
 	}
+	// Statements do not need mysql_stmt_destroy here: they go away with the script that created them.
 	// mysql_close waits for the queries already sent (the account saves above), for at most 10 seconds.
 	mysql_close(g_LogDb);
 	mysql_close(g_Db);
@@ -899,8 +1078,9 @@ public OnPlayerCommandText(playerid, cmdtext[])
 	return 0;
 }
 
-// Called for every mysql_tquery, mysql_pquery, mysql_tquery_file and ORM query that fails.
-// mysql_query and mysql_query_file do not call it: check mysql_errno after them.
+// Called for every query that fails in the background: mysql_tquery, mysql_pquery, mysql_stmt_tquery,
+// mysql_stmt_pquery, mysql_transaction_commit, mysql_tquery_file and ORM.
+// mysql_query, mysql_stmt_query and mysql_query_file do not call it: check mysql_errno after them.
 public OnQueryError(errorid, const error[], const callback[], const query[], MySQL:handle)
 {
 	printf("[Examples] query error %d on handle %d (callback \"%s\"): %s", errorid, _:handle, callback, error);

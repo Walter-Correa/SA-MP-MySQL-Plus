@@ -74,53 +74,62 @@ bool FetchCellByIndex(
     return true;
 }
 
+// Column name of the current native (server thread only). Reused, so a long name costs no allocation.
+std::string g_field_name;
+
+bool ReadFieldName(AMX* amx, cell name_amx_addr, std::string_view native_name, std::string& out) {
+    if (!amx_str::Read(amx, name_amx_addr, out)) {
+        Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "invalid field name parameter");
+        return false;
+    }
+    if (out.empty()) {
+        Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "empty field name");
+        return false;
+    }
+    return true;
+}
+
+// Kept apart from FetchNamedCell so the path without an error stays small.
+void LogCellNotFound(AMX* amx, const db::Result& r, cell row_cell, const std::string& field_name,
+                     std::string_view native_name) {
+    const bool bad_row = row_cell < 0 || static_cast<std::uint64_t>(row_cell) >= r.RowCount();
+    Logger::Instance().LogNative(
+        LogLevel::Error,
+        amx,
+        native_name,
+        bad_row ? "invalid row index '" + std::to_string(row_cell) +
+                      "' (number of rows: '" + std::to_string(r.RowCount()) + "')"
+                : "field '" + field_name + "' not found");
+}
+
+bool FetchNamedCell(
+    AMX* amx,
+    const db::Result& r,
+    cell row_cell,
+    const std::string& field_name,
+    std::string_view native_name,
+    const char*& out_val) {
+    bool found = false;
+    if (row_cell < 0 || static_cast<std::uint64_t>(row_cell) >= r.RowCount() ||
+        !r.GetValueByName(static_cast<std::uint32_t>(row_cell), field_name, out_val, found) || !found) {
+        LogCellNotFound(amx, r, row_cell, field_name, native_name);
+        return false;
+    }
+    return true;
+}
+
 bool FetchCellByName(
     AMX* amx,
     cell row_cell,
     cell name_amx_addr,
     std::string_view native_name,
     const char*& out_val) {
-    std::string field_name;
-    if (!amx_str::Read(amx, name_amx_addr, field_name)) {
-        Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "invalid field name parameter");
+    std::string& field_name = g_field_name;
+    if (!ReadFieldName(amx, name_amx_addr, native_name, field_name)) {
         return false;
     }
-    if (field_name.empty()) {
-        Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "empty field name");
-        return false;
-    }
-
-    db::ResultSet* rs = db::CacheManager::Instance().GetActive();
-    if (!rs) {
-        Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "no active cache");
-        return false;
-    }
-    const db::Result* r = rs->ActiveResult();
-    if (!r) {
-        Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "active cache has no results");
-        return false;
-    }
-
-    if (row_cell < 0 || static_cast<std::uint64_t>(row_cell) >= r->RowCount()) {
-        Logger::Instance().LogNative(
-            LogLevel::Error,
-            amx,
-            native_name,
-            "invalid row index '" + std::to_string(row_cell) +
-                "' (number of rows: '" + std::to_string(r->RowCount()) + "')");
-        return false;
-    }
-
-    bool found = false;
-    if (!r->GetValueByName(static_cast<std::uint32_t>(row_cell), field_name, out_val, found) || !found) {
-        Logger::Instance().LogNative(
-            LogLevel::Error,
-            amx,
-            native_name,
-            "field '" + field_name + "' not found");
-        return false;
-    }
-    return true;
+    const db::Result* r = RequireActiveResult(amx, native_name);
+    return r && FetchNamedCell(amx, *r, row_cell, field_name, native_name, out_val);
 }
 
 cell AssignIntCell(AMX* amx, cell* dest_addr, const char* data, std::string_view native_name) {
@@ -564,6 +573,107 @@ cell AMX_NATIVE_CALL cache_get_query_string(AMX* amx, cell* params) {
         LogDebugReturn(amx, "cache_get_query_string", 1);
         return 1;
     }, "rd");
+}
+
+namespace {
+
+// MYSQL_ACTIVE_CACHE of the include. MYSQL_INVALID_CACHE (0) is an error, so a script that passes a cache it never
+// saved does not read the active one by accident.
+constexpr cell kActiveCache = -1;
+
+const db::Result* ResolveResult(AMX* amx, cell raw_cache, std::string_view native_name) {
+    if (raw_cache == kActiveCache) {
+        return RequireActiveResult(amx, native_name);
+    }
+    const db::ResultSet* rs =
+        raw_cache > 0 ? db::CacheManager::Instance().GetSaved(static_cast<std::uint32_t>(raw_cache)) : nullptr;
+    const db::Result* r = rs ? rs->ActiveResult() : nullptr;
+    if (!r) {
+        Logger::Instance().LogNative(LogLevel::Error, amx, native_name,
+                                     (rs ? "no results in cache id '" : "invalid cache id '") +
+                                         std::to_string(raw_cache) + "'");
+    }
+    return r;
+}
+
+// params[1] is the row and params[2] the column name. False when one of them does not exist (already logged);
+// out_val stays nullptr for NULL.
+bool FetchDirect(AMX* amx, const cell* params, cell raw_cache, std::string_view native_name, const char*& out_val) {
+    std::string& field_name = g_field_name;
+    if (!ReadFieldName(amx, params[2], native_name, field_name)) {
+        return false;
+    }
+    const db::Result* r = ResolveResult(amx, raw_cache, native_name);
+    return r && FetchNamedCell(amx, *r, params[1], field_name, native_name, out_val);
+}
+
+} // namespace
+
+cell AMX_NATIVE_CALL cache_get_rows(AMX* amx, cell* params) {
+    return GuardNative<0>(amx, params, "cache_get_rows", 1, [&]() -> cell {
+        const db::Result* r = ResolveResult(amx, params[1], "cache_get_rows");
+        const cell ret_val = r ? static_cast<cell>(r->RowCount()) : 0;
+        LogDebugReturn(amx, "cache_get_rows", ret_val);
+        return ret_val;
+    }, "d");
+}
+
+cell AMX_NATIVE_CALL cache_get_int(AMX* amx, cell* params) {
+    return GuardNative<0>(amx, params, "cache_get_int", 4, [&]() -> cell {
+        const char* data = nullptr;
+        cell value = params[3];
+        if (FetchDirect(amx, params, params[4], "cache_get_int", data) && data) {
+            AssignIntCell(amx, &value, data, "cache_get_int");
+        }
+        return value;
+    }, "dsdd");
+}
+
+cell AMX_NATIVE_CALL cache_get_float(AMX* amx, cell* params) {
+    return GuardNative<0>(amx, params, "cache_get_float", 4, [&]() -> cell {
+        const char* data = nullptr;
+        cell value = params[3];
+        if (FetchDirect(amx, params, params[4], "cache_get_float", data) && data) {
+            AssignFloatCell(amx, &value, data, "cache_get_float");
+        }
+        return value;
+    }, "dsdd");
+}
+
+cell AMX_NATIVE_CALL cache_get_bool(AMX* amx, cell* params) {
+    return GuardNative<0>(amx, params, "cache_get_bool", 4, [&]() -> cell {
+        const char* data = nullptr;
+        cell value = params[3];
+        if (FetchDirect(amx, params, params[4], "cache_get_bool", data) && data) {
+            AssignIntCell(amx, &value, data, "cache_get_bool");
+        }
+        return value != 0 ? 1 : 0;
+    }, "dsdd");
+}
+
+cell AMX_NATIVE_CALL cache_get_string(AMX* amx, cell* params) {
+    return GuardNative<0>(amx, params, "cache_get_string", 6, [&]() -> cell {
+        const char* data = nullptr;
+        FetchDirect(amx, params, params[6], "cache_get_string", data);
+        std::string fallback;
+        if (!data && !amx_str::Read(amx, params[5], fallback)) {
+            Logger::Instance().LogNative(LogLevel::Error, amx, "cache_get_string", "invalid string parameter");
+            return 0;
+        }
+        const cell written =
+            AssignStringCell(amx, params[3], params[4], data ? data : fallback.c_str(), "cache_get_string");
+        return data ? written : 0;
+    }, "dsrdsd");
+}
+
+cell AMX_NATIVE_CALL cache_is_null(AMX* amx, cell* params) {
+    return GuardNative<1>(amx, params, "cache_is_null", 3, [&]() -> cell {
+        const char* data = nullptr;
+        FetchDirect(amx, params, params[3], "cache_is_null", data);
+        const cell ret_val = data ? 0 : 1;
+        LogDebugReturn(amx, "cache_is_null", ret_val);
+        return ret_val;
+    }, "dsd");
 }
 
 } // namespace mysqlplus::natives

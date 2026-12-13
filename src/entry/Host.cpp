@@ -7,6 +7,7 @@
 #include "core/Options.hpp"
 #include "db/Handle.hpp"
 #include "db/Result.hpp"
+#include "natives/PlusNatives.hpp"
 #include "orm/Orm.hpp"
 #include "mysqlplus/Version.hpp"
 
@@ -154,6 +155,7 @@ void Host::Shutdown() {
     ScriptRegistry::Instance().Clear();
     Dispatcher::Instance().Process();
     Dispatcher::Instance().Clear();
+    natives::ReleaseAllScriptObjects();
     orm::OrmManager::Instance().Clear();
     db::CacheManager::Instance().Reset();
     Options::Instance().Reset();
@@ -192,6 +194,7 @@ void Host::OnAmxUnload(AMX* amx) {
     Logger::Instance().OnAmxUnload(amx);
     ScriptRegistry::Instance().Unregister(amx);
     orm::OrmManager::Instance().OnAmxUnload(amx);
+    natives::ReleaseScriptObjects(amx);
 }
 
 void Host::OnTick() {
@@ -200,6 +203,7 @@ void Host::OnTick() {
     }
     Logger::Instance().FlushConsoleWarnings();
     Dispatcher::Instance().Process();
+    natives::PollConnectionChanges();
 }
 
 } // namespace mysqlplus

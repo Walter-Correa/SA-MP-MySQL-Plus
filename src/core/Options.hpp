@@ -3,6 +3,7 @@
 #include "core/IdPool.hpp"
 #include "core/IniFile.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -14,7 +15,8 @@ namespace mysqlplus {
 
 enum class GlobalOption : std::int32_t {
     DuplicateConnections = 0,
-    DuplicateConnectionWarning = 1
+    DuplicateConnectionWarning = 1,
+    SlowQueryMs = 2
 };
 
 enum class OptionType : std::int32_t {
@@ -68,7 +70,7 @@ public:
 
     void Reset();
 
-    // Every instance lives until the plugin unloads (same as R41-4: no native destroys one).
+    // An instance lives until mysql_destroy_options or until the plugin unloads.
     // reached_warn_threshold is set once, on the call that makes kManyInstancesWarnAt instances live.
     static constexpr std::size_t kManyInstancesWarnAt = 1000;
     std::uint32_t Create(bool* reached_warn_threshold = nullptr);
@@ -81,8 +83,15 @@ public:
 
     bool GetCopy(std::uint32_t id, ConnectionOptions& out) const;
 
-    bool SetGlobal(GlobalOption opt, bool value);
+    bool SetGlobal(GlobalOption opt, std::int32_t value);
     bool GetGlobal(GlobalOption opt) const;
+
+    // Queries that take this long or longer are written to the log; 0 turns the check off. Read by every thread.
+    std::uint32_t SlowQueryMs() const noexcept { return slow_query_ms_.load(std::memory_order_relaxed); }
+    bool IsSlow(std::uint64_t total_ns) const noexcept {
+        const std::uint32_t limit = SlowQueryMs();
+        return limit != 0 && total_ns >= static_cast<std::uint64_t>(limit) * 1000000u;
+    }
 
     static bool IsBoolOption(OptionType type);
     static bool IsIntOption(OptionType type);
@@ -97,6 +106,7 @@ private:
     bool duplicate_connections_ = false;
     bool duplicate_connection_warning_ = true;
     bool many_instances_warned_ = false;
+    std::atomic<std::uint32_t> slow_query_ms_{0};
 };
 
 } // namespace mysqlplus

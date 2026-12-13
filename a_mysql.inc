@@ -10,9 +10,9 @@
 
 
 #define MYSQL_PLUS_VERSION_MAJOR    1
-#define MYSQL_PLUS_VERSION_MINOR    0
+#define MYSQL_PLUS_VERSION_MINOR    1
 #define MYSQL_PLUS_VERSION_PATCH    0
-#define MYSQL_PLUS_VERSION_STRING   "1.0.0"
+#define MYSQL_PLUS_VERSION_STRING   "1.1.0"
 
 
 // Common error codes
@@ -60,7 +60,8 @@ enum E_ORM_ERROR
 enum E_MYSQL_GLOBAL_OPTION
 {
 	DUPLICATE_CONNECTIONS,
-	DUPLICATE_CONNECTION_WARNING
+	DUPLICATE_CONNECTION_WARNING,
+	SLOW_QUERY_MS
 };
 
 enum E_MYSQL_OPTION
@@ -78,7 +79,17 @@ enum E_MYSQL_OPTION
 };
 
 
-// Field types and execution time units
+// Statistics, field types and execution time units
+
+enum E_MYSQL_STATISTIC
+{
+	MYSQL_STAT_QUERIES,
+	MYSQL_STAT_ERRORS,
+	MYSQL_STAT_AVERAGE_US,
+	MYSQL_STAT_MAX_US,
+	MYSQL_STAT_RECONNECTS,
+	MYSQL_STAT_SERVER_WAIT_MS
+};
 
 enum E_MYSQL_FIELD_TYPE
 {
@@ -125,10 +136,74 @@ enum E_MYSQL_EXECTIME_UNIT
 #define MYSQL_DEFAULT_HANDLE MySQL:1
 #define MYSQL_INVALID_HANDLE MySQL:0
 #define MYSQL_INVALID_CACHE Cache:0
+#define MYSQL_ACTIVE_CACHE Cache:-1
 #define MYSQL_INVALID_ORM ORM:0
+#define MYSQL_INVALID_STMT MySQLStmt:0
+#define MYSQL_INVALID_TRANSACTION MySQLTransaction:0
 
 
-// ORM functions
+// Connections and options
+
+native mysql_log(E_LOGLEVEL:loglevel = ERROR | WARNING);
+
+native MySQL:mysql_connect(const host[], const user[], const password[], const database[], MySQLOpt:option_id = MySQLOpt:0);
+native MySQL:mysql_connect_file(const file_name[] = "mysql.ini");
+native mysql_close(MySQL:handle = MYSQL_DEFAULT_HANDLE);
+
+native MySQLOpt:mysql_init_options();
+native mysql_set_option(MySQLOpt:option_id, E_MYSQL_OPTION:type, ...);
+native mysql_destroy_options(MySQLOpt:option_id);
+native mysql_global_options(E_MYSQL_GLOBAL_OPTION:type, value);
+
+
+// Connection state
+
+native bool:mysql_is_connected(MySQL:handle = MYSQL_DEFAULT_HANDLE);
+native mysql_unprocessed_queries(MySQL:handle = MYSQL_DEFAULT_HANDLE);
+native mysql_get_statistic(E_MYSQL_STATISTIC:type, MySQL:handle = MYSQL_DEFAULT_HANDLE);
+native mysql_stat(destination[], max_len = sizeof(destination), MySQL:handle = MYSQL_DEFAULT_HANDLE);
+
+native mysql_errno(MySQL:handle = MYSQL_DEFAULT_HANDLE);
+native mysql_error(destination[], max_len = sizeof(destination), MySQL:handle = MYSQL_DEFAULT_HANDLE);
+
+
+// Strings and charset
+
+native mysql_format(MySQL:handle, output[], max_len, const format[], {MySQL, Float, _}:...);
+native mysql_escape_string(const source[], destination[], max_len = sizeof(destination), MySQL:handle = MYSQL_DEFAULT_HANDLE);
+native mysql_set_charset(const charset[], MySQL:handle = MYSQL_DEFAULT_HANDLE);
+native mysql_get_charset(destination[], max_len = sizeof(destination), MySQL:handle = MYSQL_DEFAULT_HANDLE);
+
+
+// Queries
+
+native mysql_tquery(MySQL:handle, const query[], const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
+native mysql_pquery(MySQL:handle, const query[], const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
+native Cache:mysql_query(MySQL:handle, const query[], bool:use_cache = true);
+native mysql_tquery_file(MySQL:handle, const file_path[], const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
+native Cache:mysql_query_file(MySQL:handle, const file_path[], bool:use_cache = false);
+
+
+// Statements with parameters
+
+native MySQLStmt:mysql_stmt_create(MySQL:handle, const query[]);
+native mysql_stmt_destroy(MySQLStmt:stmt_id);
+native mysql_stmt_bind(MySQLStmt:stmt_id, const types[] = "", {Float, bool, _}:...);
+native mysql_stmt_tquery(MySQLStmt:stmt_id, const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
+native mysql_stmt_pquery(MySQLStmt:stmt_id, const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
+native Cache:mysql_stmt_query(MySQLStmt:stmt_id, bool:use_cache = true);
+
+
+// Transactions
+
+native MySQLTransaction:mysql_transaction_create(MySQL:handle = MYSQL_DEFAULT_HANDLE);
+native mysql_transaction_add(MySQLTransaction:transaction_id, const query[]);
+native mysql_transaction_add_stmt(MySQLTransaction:transaction_id, MySQLStmt:stmt_id);
+native mysql_transaction_commit(MySQLTransaction:transaction_id, const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
+native mysql_transaction_destroy(MySQLTransaction:transaction_id);
+
+
+// ORM
 
 native ORM:orm_create(const table[], MySQL:handle = MYSQL_DEFAULT_HANDLE);
 native orm_destroy(ORM:id);
@@ -154,36 +229,9 @@ native orm_delvar(ORM:id, const columnname[]);
 native orm_setkey(ORM:id, const columnname[]);
 
 
-// MySQL functions
+// Cache: results and fields
 
-native mysql_log(E_LOGLEVEL:loglevel = ERROR | WARNING);
-native MySQL:mysql_connect(const host[], const user[], const password[], const database[], MySQLOpt:option_id = MySQLOpt:0);
-native MySQL:mysql_connect_file(const file_name[] = "mysql.ini");
-native mysql_close(MySQL:handle = MYSQL_DEFAULT_HANDLE);
-
-native mysql_unprocessed_queries(MySQL:handle = MYSQL_DEFAULT_HANDLE);
-native mysql_global_options(E_MYSQL_GLOBAL_OPTION:type, value);
-
-native MySQLOpt:mysql_init_options();
-native mysql_set_option(MySQLOpt:option_id, E_MYSQL_OPTION:type, ...);
-
-native mysql_pquery(MySQL:handle, const query[], const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
-native mysql_tquery(MySQL:handle, const query[], const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
-native Cache:mysql_query(MySQL:handle, const query[], bool:use_cache = true);
-native mysql_tquery_file(MySQL:handle, const file_path[], const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
-native Cache:mysql_query_file(MySQL:handle, const file_path[], bool:use_cache = false);
-
-native mysql_errno(MySQL:handle = MYSQL_DEFAULT_HANDLE);
-native mysql_error(destination[], max_len = sizeof(destination), MySQL:handle = MYSQL_DEFAULT_HANDLE);
-native mysql_escape_string(const source[], destination[], max_len = sizeof(destination), MySQL:handle = MYSQL_DEFAULT_HANDLE);
-native mysql_format(MySQL:handle, output[], max_len, const format[], {MySQL, Float, _}:...);
-native mysql_set_charset(const charset[], MySQL:handle = MYSQL_DEFAULT_HANDLE);
-native mysql_get_charset(destination[], max_len = sizeof(destination), MySQL:handle = MYSQL_DEFAULT_HANDLE);
-native mysql_stat(destination[], max_len = sizeof(destination), MySQL:handle = MYSQL_DEFAULT_HANDLE);
-
-
-// Cache functions
-
+native cache_get_rows(Cache:cache_id = MYSQL_ACTIVE_CACHE);
 native cache_get_row_count(&destination);
 native cache_get_field_count(&destination);
 native cache_get_result_count(&destination);
@@ -211,7 +259,13 @@ stock cache_num_results()
 }
 
 
-// Overload macros for cache_get_value natives
+// Cache: values
+
+native cache_get_int(row_idx, const column_name[], default_value = 0, Cache:cache_id = MYSQL_ACTIVE_CACHE);
+native Float:cache_get_float(row_idx, const column_name[], Float:default_value = 0.0, Cache:cache_id = MYSQL_ACTIVE_CACHE);
+native bool:cache_get_bool(row_idx, const column_name[], bool:default_value = false, Cache:cache_id = MYSQL_ACTIVE_CACHE);
+native cache_get_string(row_idx, const column_name[], destination[], max_len = sizeof(destination), const default_value[] = "", Cache:cache_id = MYSQL_ACTIVE_CACHE);
+native bool:cache_is_null(row_idx, const column_name[], Cache:cache_id = MYSQL_ACTIVE_CACHE);
 
 #define cache_get_value(%1) (_:MSCGV0:MSCGV1:MSCGV2:cache_get_ovrld_value(%1))
 #define MSCGV0:MSCGV1:MSCGV2:cache_get_ovrld_value(%1,"%2",%3) cache_get_value_name(%1,#%2,%3)
@@ -235,7 +289,6 @@ stock cache_num_results()
 #define MSCIVN1:MSCIVN2:cache_is_value_null_ovrld(%1,%8string%9:%2,%3) cache_is_value_name_null(%1,%2,%3)
 #define MSCIVN2:cache_is_value_null_ovrld(%1,%2,%3) cache_is_value_index_null(%1,%2,%3)
 
-
 native cache_get_value_index(row_idx, column_idx, destination[], max_len = sizeof(destination));
 native cache_get_value_index_int(row_idx, column_idx, &destination);
 native cache_get_value_index_float(row_idx, column_idx, &Float:destination);
@@ -248,6 +301,9 @@ native cache_get_value_name_float(row_idx, const column_name[], &Float:destinati
 native cache_get_value_name_bool(row_idx, const column_name[], &bool:destination) = cache_get_value_name_int;
 native cache_is_value_name_null(row_idx, const column_name[], &bool:destination);
 
+
+// Cache: saved caches
+
 native Cache:cache_save();
 native cache_delete(Cache:cache_id);
 native cache_set_active(Cache:cache_id);
@@ -255,10 +311,12 @@ native cache_unset_active();
 native bool:cache_is_any_active();
 native bool:cache_is_valid(Cache:cache_id);
 
+
+// Cache: query information
+
 native cache_affected_rows();
 native cache_insert_id();
 native cache_warning_count();
-
 native cache_get_query_exec_time(E_MYSQL_EXECTIME_UNIT:unit = MICROSECONDS);
 native cache_get_query_string(destination[], max_len = sizeof(destination));
 
@@ -266,3 +324,4 @@ native cache_get_query_string(destination[], max_len = sizeof(destination));
 // Callbacks
 
 forward OnQueryError(errorid, const error[], const callback[], const query[], MySQL:handle);
+forward OnMySQLConnectionChange(MySQL:handle, bool:connected);

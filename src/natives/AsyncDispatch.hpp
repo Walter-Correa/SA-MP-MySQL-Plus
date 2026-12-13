@@ -46,8 +46,20 @@ struct AsyncDispatchContext {
 
     void ReportQueryError(unsigned int err_no, std::string_view err_msg, std::string_view sql) const;
 
-    void ExecuteCallback(std::shared_ptr<db::ResultSet> active_result, bool bind_active_cache) const;
+    void ExecuteCallback(std::shared_ptr<db::ResultSet> active_result, bool bind_active_cache,
+                         const cell* first_arg = nullptr) const;
+
+    // Writes a message with the script line that sent the query.
+    void LogWithOrigin(LogLevel level, const std::string& msg) const;
 };
+
+// SLOW_QUERY_MS: one WARNING per query that took the limit or longer. The first is for the server thread, the second
+// for a worker that runs several statements with one context.
+void ReportSlowSyncQuery(AMX* amx, const db::QueryOutcome& outcome, std::string_view sql);
+void PostSlowQuery(const AsyncDispatchContext& ctx, const db::QueryOutcome& outcome, const std::string& sql);
+
+// Body of mysql_query and mysql_stmt_query: runs the query on the server thread and activates its cache.
+cell RunSyncQuery(AMX* amx, db::Handle& handle, std::string query, bool use_cache, std::string_view native_name);
 
 // Shared async submission helper for mysql_tquery, mysql_pquery, and ORM async queries.
 bool SubmitAsyncQuery(
