@@ -91,12 +91,16 @@ const AMX_NATIVE_INFO kNativeList[] = {
     MYSQLPLUS_NATIVE_ENTRY(cache_get_bool),
     MYSQLPLUS_NATIVE_ENTRY(cache_get_string),
     MYSQLPLUS_NATIVE_ENTRY(cache_is_null),
+    MYSQLPLUS_NATIVE_ENTRY(mysql_stmt_create_file),
+    MYSQLPLUS_NATIVE_ENTRY(cache_get_string_length),
+    MYSQLPLUS_NATIVE_ENTRY(orm_update_columns),
+    MYSQLPLUS_NATIVE_ENTRY(orm_setnull),
     {nullptr, nullptr}
 };
 
 #undef MYSQLPLUS_NATIVE_ENTRY
 
-static_assert((sizeof(kNativeList) / sizeof(kNativeList[0])) - 1 == 60 + 20,
+static_assert((sizeof(kNativeList) / sizeof(kNativeList[0])) - 1 == 60 + 24,
               "the 60 natives of R41-4 plus the newer ones");
 
 } // namespace

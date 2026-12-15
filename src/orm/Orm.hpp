@@ -59,20 +59,32 @@ public:
     // Resolves the live Pawn address only if the originating AMX generation is still loaded.
     cell* ResolveAddr() const;
 
+    // The value that stands for NULL in the script variable. Text variables use an empty text.
+    void SetNullValue(cell null_value);
+
     bool GetFirstCell(cell& out_val) const;
-    void ClearFirstCell() const;
+    void ClearFirstCell(bool is_key = false) const;
 
     bool GetValueAsString(
         const std::shared_ptr<db::Handle>& handle,
         std::string& dest,
         std::uint32_t orm_id,
         std::string_view table_name) const;
+    // Appends the value to the query as a literal: between quotes, or NULL.
+    bool AppendLiteral(
+        const std::shared_ptr<db::Handle>& handle,
+        std::string& sql,
+        std::uint32_t orm_id,
+        std::string_view table_name) const;
     void SetValue(
         const char* value,
         std::uint32_t orm_id,
-        std::string_view table_name) const;
+        std::string_view table_name,
+        bool is_key = false) const;
 
 private:
+    bool HoldsNull() const;
+
     std::uint64_t id_ = 0;
     OrmVariableType type_ = OrmVariableType::Invalid;
     std::string name_;
@@ -80,6 +92,8 @@ private:
     std::uint64_t generation_ = 0;
     cell amx_addr_ = 0;
     std::size_t var_maxlen_ = 0;
+    bool nullable_ = false;
+    cell null_value_ = 0;
 };
 
 class OrmInstance {
@@ -111,6 +125,7 @@ public:
     bool RemoveVariable(std::string_view name, std::string& out_err);
     void ClearAllVariables();
     bool SetKeyVariable(std::string_view name, std::string& out_err);
+    bool SetNullValue(std::string_view name, cell null_value, std::string& out_err);
 
     OrmQueryType DetermineSaveQueryType() const;
     bool GenerateQuery(
@@ -118,7 +133,8 @@ public:
         const std::shared_ptr<db::Handle>& handle,
         std::string& out_sql,
         std::vector<std::uint64_t>& out_bound_var_ids,
-        std::string& out_err) const;
+        std::string& out_err,
+        const std::vector<std::string>* update_columns = nullptr) const;
 
     void ApplySelectResult(
         const db::Result* result,

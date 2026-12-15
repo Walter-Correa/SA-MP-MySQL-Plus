@@ -71,7 +71,7 @@ These are R41-4 bugs fixed without changing anything that worked.
 These were checked against R41-4 and kept, because scripts depend on them:
 
 * `mysql_connect` returns a valid handle even when the connection fails; check `mysql_errno`.
-* `mysql_query` does not call `OnQueryError`; check its return value and `mysql_errno`.
+* `mysql_query` does not call `OnQueryError`; check its return value and `mysql_errno`. The optional `SYNC_QUERY_ERROR_CALLBACK` changes it.
 * `mysql_tquery` keeps the order of queries and callbacks on one handle; `mysql_pquery` does not.
 * ORM callbacks have no active cache; after the callback of a query the active cache is unset.
 * Ids of handles, caches, options and ORM instances: the lowest free id starting at `1`.
@@ -91,9 +91,10 @@ SA-MP-MySQL-Plus speaks only the R41 API. Scripts for R39 or R40 must be migrate
 
 The include also declares natives that R41-4 does not have. They are optional and change nothing in a script that does not use them. Each one is described in the [API Reference](api-reference.md).
 
-* **[Statements with `?` parameters](api-reference.md#4-statements-with-parameters):** `mysql_stmt_create`, `mysql_stmt_destroy`, `mysql_stmt_bind`, `mysql_stmt_tquery`, `mysql_stmt_pquery`, `mysql_stmt_query`.
+* **[Statements with `?` parameters](api-reference.md#4-statements-with-parameters):** `mysql_stmt_create`, `mysql_stmt_create_file`, `mysql_stmt_destroy`, `mysql_stmt_bind`, `mysql_stmt_tquery`, `mysql_stmt_pquery`, `mysql_stmt_query`.
 * **[Transactions](api-reference.md#5-transactions):** `mysql_transaction_create`, `mysql_transaction_add`, `mysql_transaction_add_stmt`, `mysql_transaction_commit`, `mysql_transaction_destroy`.
-* **[Values as return values](api-reference.md#values-as-return-values):** `cache_get_rows`, `cache_get_int`, `cache_get_float`, `cache_get_bool`, `cache_get_string`, `cache_is_null`.
-* **[Connections](api-reference.md#2-connections-and-options):** `mysql_is_connected`, `mysql_get_statistic`, `mysql_destroy_options`, the global option `SLOW_QUERY_MS` and the callback [`OnMySQLConnectionChange`](api-reference.md#onmysqlconnectionchange).
+* **[Values as return values](api-reference.md#values-as-return-values):** `cache_get_rows`, `cache_get_int`, `cache_get_float`, `cache_get_bool`, `cache_get_string`, `cache_get_string_length`, `cache_is_null`.
+* **[ORM](api-reference.md#8-orm):** `orm_setnull` (a column that can be NULL) and `orm_update_columns` (save only some columns).
+* **[Connections](api-reference.md#2-connections-and-options):** `mysql_is_connected`, `mysql_get_statistic`, `mysql_destroy_options`, the global options `SLOW_QUERY_MS`, `SYNC_QUERY_TIMEOUT_MS` and `SYNC_QUERY_ERROR_CALLBACK`, and the callback [`OnMySQLConnectionChange`](api-reference.md#onmysqlconnectionchange).
 
 If the compiler says that a symbol such as `cache_get_int` is already defined, your script has its own function with that name: rename it.

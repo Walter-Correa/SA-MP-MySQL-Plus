@@ -44,9 +44,9 @@ Before each query on an idle connection, the plugin checks the socket without wa
 
 The check is skipped when the last successful answer on that connection arrived less than 0.25 ms ago: for a queued query taken right after another one, for a loop of `mysql_query` calls and for each statement of an SQL file after the first one ([details](connection-behavior.md#2-before-each-query)).
 
-The benchmark below was run on this release and on two comparison builds: one that checks before every query and one without the check. Each column is its own run on the same machine (29 pairs for this release, 15 for each comparison build, the first pair discarded); the value is the median time against R41-4 in that run, so below 1 is faster than R41-4.
+The benchmark below was run on 1.1.0, which has the same check as this release, and on two comparison builds: one that checks before every query and one without the check. Each column is its own run on the same machine (29 pairs for 1.1.0, 15 for each comparison build, the first pair discarded); the value is the median time against R41-4 in that run, so below 1 is faster than R41-4.
 
-| Case | This release | Check before every query | Without the check |
+| Case | 1.1.0 | Check before every query | Without the check |
 | :--- | :--- | :--- | :--- |
 | 100,000 `mysql_tquery` | 0.904 × R41-4 | 0.939 × R41-4 | 0.898 × R41-4 |
 | 100,000 `mysql_pquery` (`POOL_SIZE` 2) | 0.871 × R41-4 | 0.922 × R41-4 | 0.885 × R41-4 |
@@ -55,34 +55,32 @@ The benchmark below was run on this release and on two comparison builds: one th
 | 20,000 `orm_update` | 0.886 × R41-4 | 0.915 × R41-4 | 0.882 × R41-4 |
 | 5,000 `INSERT` from `mysql_tquery_file` | 0.881 × R41-4 | 0.901 × R41-4 | 0.879 × R41-4 |
 
-Checking before every query costs about 2 to 5 percent in loops that send thousands of queries in a row. With the skip, this release stays within about 1 percent of the build without the check.
+Checking before every query costs about 2 to 5 percent in loops that send thousands of queries in a row. With the skip, the plugin stays within about 1 percent of the build without the check.
 
 ---
 
 ## 4. Speed and Memory Compared with R41-4
 
-Same machine, same database (MariaDB 11.8), 29 pairs of runs alternating R41-4 and SA-MP-MySQL-Plus, the first pair discarded. Medians; lower is better.
+Same machine, same database (MariaDB 11.8), 20 pairs of runs alternating R41-4 and SA-MP-MySQL-Plus 1.2.0, the first pair discarded. Medians; lower is better.
 
 | Case | R41-4 | SA-MP-MySQL-Plus |
 | :--- | ---: | ---: |
-| 100,000 `mysql_tquery` (ms) | 4900 | 4430 |
-| 100,000 `mysql_pquery`, `POOL_SIZE` 2 (ms) | 2641 | 2298 |
-| Time inside the 100,000 `mysql_tquery` calls (ms) | 74 | 53 |
-| 50,000 callbacks reading 5 columns by name (ms) | 63 | 57 |
-| 20,000 `mysql_query` (ms) | 978 | 882 |
-| 1,000,000 `cache_get_value_name_int`, 5 columns (ms) | 88 | 72 |
-| 1,000,000 `cache_get_value_name_int`, 20 columns (ms) | 117 | 84 |
-| 1,000,000 `cache_get_value_name`, 10 characters (ms) | 88 | 77 |
-| 1,000,000 `cache_get_value_name`, 60 characters (ms) | 115 | 111 |
-| 200,000 `mysql_format` with 6 specifiers (ms) | 278 | 245 |
+| 100,000 `mysql_tquery` (ms) | 5438 | 4854 |
+| 100,000 `mysql_pquery`, `POOL_SIZE` 2 (ms) | 2962 | 2570 |
+| Time inside the 100,000 `mysql_tquery` calls (ms) | 73 | 49 |
+| 50,000 callbacks reading 5 columns by name (ms) | 58 | 54 |
+| 20,000 `mysql_query` (ms) | 1087 | 968 |
+| 1,000,000 `cache_get_value_name_int`, 5 columns (ms) | 88 | 74 |
+| 1,000,000 `cache_get_value_name_int`, 20 columns (ms) | 117 | 85 |
+| 1,000,000 `cache_get_value_name`, 10 characters (ms) | 88 | 74 |
+| 1,000,000 `cache_get_value_name`, 60 characters (ms) | 114 | 107 |
+| 200,000 `mysql_format` with 6 specifiers (ms) | 277 | 257 |
 | `SELECT` of 100,000 rows × 5 columns (ms) | 16 | 14 |
-| Memory for that result (KB) | 5154 | 4112 |
-| 20,000 `orm_select` (ms) | 978 | 899 |
-| 20,000 `orm_update` (ms) | 976 | 856 |
-| 5,000 `INSERT` from `mysql_tquery_file` (ms) | 199 | 177 |
-| Memory for 10,000 saved caches (KB) | 15342 | 14060 |
-
-The 50,000-callback case varies the most between runs: 56 to 110 ms for R41-4 and 49 to 106 ms for SA-MP-MySQL-Plus.
+| Memory for that result (KB) | 5596 | 4460 |
+| 20,000 `orm_select` (ms) | 1073 | 982 |
+| 20,000 `orm_update` (ms) | 1064 | 960 |
+| 5,000 `INSERT` from `mysql_tquery_file` (ms) | 221 | 192 |
+| Memory for 10,000 saved caches (KB) | 15432 | 15340 |
 
 Most of the gain in the query cases comes from how a thread waits for the database: it asks the socket again for up to 60 microseconds before it goes to sleep. An answer that arrives in that time, as from a database on the same machine, does not pay for putting the thread to sleep and waking it. A query that takes longer sleeps as usual, and after 8 slow answers in a row only one query in 64 tries the short wait again.
 

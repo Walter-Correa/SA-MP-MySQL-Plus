@@ -99,6 +99,10 @@ cell AMX_NATIVE_CALL cache_get_float(AMX* amx, cell* params);
 cell AMX_NATIVE_CALL cache_get_bool(AMX* amx, cell* params);
 cell AMX_NATIVE_CALL cache_get_string(AMX* amx, cell* params);
 cell AMX_NATIVE_CALL cache_is_null(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL mysql_stmt_create_file(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL cache_get_string_length(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL orm_update_columns(AMX* amx, cell* params);
+cell AMX_NATIVE_CALL orm_setnull(AMX* amx, cell* params);
 
 } // namespace natives
 

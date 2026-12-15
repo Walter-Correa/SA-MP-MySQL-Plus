@@ -10,9 +10,9 @@
 
 
 #define MYSQL_PLUS_VERSION_MAJOR    1
-#define MYSQL_PLUS_VERSION_MINOR    1
+#define MYSQL_PLUS_VERSION_MINOR    2
 #define MYSQL_PLUS_VERSION_PATCH    0
-#define MYSQL_PLUS_VERSION_STRING   "1.1.0"
+#define MYSQL_PLUS_VERSION_STRING   "1.2.0"
 
 
 // Common error codes
@@ -61,7 +61,9 @@ enum E_MYSQL_GLOBAL_OPTION
 {
 	DUPLICATE_CONNECTIONS,
 	DUPLICATE_CONNECTION_WARNING,
-	SLOW_QUERY_MS
+	SLOW_QUERY_MS,
+	SYNC_QUERY_TIMEOUT_MS,
+	SYNC_QUERY_ERROR_CALLBACK
 };
 
 enum E_MYSQL_OPTION
@@ -187,6 +189,7 @@ native Cache:mysql_query_file(MySQL:handle, const file_path[], bool:use_cache = 
 // Statements with parameters
 
 native MySQLStmt:mysql_stmt_create(MySQL:handle, const query[]);
+native MySQLStmt:mysql_stmt_create_file(MySQL:handle, const file_path[]);
 native mysql_stmt_destroy(MySQLStmt:stmt_id);
 native mysql_stmt_bind(MySQLStmt:stmt_id, const types[] = "", {Float, bool, _}:...);
 native mysql_stmt_tquery(MySQLStmt:stmt_id, const callback[] = "", const format[] = "", {MySQL, Float, _}:...);
@@ -214,6 +217,7 @@ native orm_apply_cache(ORM:id, row_idx, result_idx = 0);
 
 native orm_select(ORM:id, const callback[] = "", const format[] = "", {ORM, Float, _}:...);
 native orm_update(ORM:id, const callback[] = "", const format[] = "", {ORM, Float, _}:...);
+native orm_update_columns(ORM:id, const columns[], const callback[] = "", const format[] = "", {ORM, Float, _}:...);
 native orm_insert(ORM:id, const callback[] = "", const format[] = "", {ORM, Float, _}:...);
 native orm_delete(ORM:id, const callback[] = "", const format[] = "", {ORM, Float, _}:...);
 
@@ -227,6 +231,7 @@ native orm_addvar_string(ORM:id, var[], var_maxlen, const columnname[]);
 native orm_clear_vars(ORM:id);
 native orm_delvar(ORM:id, const columnname[]);
 native orm_setkey(ORM:id, const columnname[]);
+native orm_setnull(ORM:id, const columnname[], {_, Float}:null_value = 0);
 
 
 // Cache: results and fields
@@ -265,6 +270,7 @@ native cache_get_int(row_idx, const column_name[], default_value = 0, Cache:cach
 native Float:cache_get_float(row_idx, const column_name[], Float:default_value = 0.0, Cache:cache_id = MYSQL_ACTIVE_CACHE);
 native bool:cache_get_bool(row_idx, const column_name[], bool:default_value = false, Cache:cache_id = MYSQL_ACTIVE_CACHE);
 native cache_get_string(row_idx, const column_name[], destination[], max_len = sizeof(destination), const default_value[] = "", Cache:cache_id = MYSQL_ACTIVE_CACHE);
+native cache_get_string_length(row_idx, const column_name[], Cache:cache_id = MYSQL_ACTIVE_CACHE);
 native bool:cache_is_null(row_idx, const column_name[], Cache:cache_id = MYSQL_ACTIVE_CACHE);
 
 #define cache_get_value(%1) (_:MSCGV0:MSCGV1:MSCGV2:cache_get_ovrld_value(%1))

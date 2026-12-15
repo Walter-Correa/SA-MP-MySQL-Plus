@@ -64,11 +64,29 @@ cell AddOrmVariable(
     return 1;
 }
 
+// "money, level" -> {"money", "level"}. False when a name is missing.
+bool SplitColumnList(std::string_view list, std::vector<std::string>& out) {
+    while (true) {
+        const std::size_t comma = list.find(',');
+        std::string_view name = list.substr(0, comma);
+        const std::size_t first = name.find_first_not_of(" \t\r\n");
+        if (first == std::string_view::npos) {
+            return false;
+        }
+        out.emplace_back(name.substr(first, name.find_last_not_of(" \t\r\n") - first + 1u));
+        if (comma == std::string_view::npos) {
+            return true;
+        }
+        list.remove_prefix(comma + 1u);
+    }
+}
+
 cell DispatchOrmQuery(
     AMX* amx,
     cell* params,
     orm::OrmQueryType op,
-    std::string_view native_name) {
+    std::string_view native_name,
+    std::size_t callback_param = 2) {
 
     auto orm = RequireOrm(amx, params[1], native_name);
     if (!orm) {
@@ -88,10 +106,25 @@ cell DispatchOrmQuery(
 
     std::string callback_str;
     std::string format_str;
-    if (!amx_str::Read(amx, params[2], callback_str) ||
-        !amx_str::Read(amx, params[3], format_str)) {
+    if (!amx_str::Read(amx, params[callback_param], callback_str) ||
+        !amx_str::Read(amx, params[callback_param + 1u], format_str)) {
         Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "invalid string parameter");
         return 0;
+    }
+
+    // orm_update_columns takes the column names before the callback.
+    std::vector<std::string> columns;
+    const bool only_columns = callback_param > 2u;
+    if (only_columns) {
+        std::string list;
+        if (!amx_str::Read(amx, params[2], list)) {
+            Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "invalid string parameter");
+            return 0;
+        }
+        if (!SplitColumnList(list, columns)) {
+            Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "empty column name in '" + list + "'");
+            return 0;
+        }
     }
 
     AsyncDispatchContext ctx;
@@ -102,7 +135,7 @@ cell DispatchOrmQuery(
             std::move(callback_str),
             format_str,
             params,
-            4,
+            callback_param + 2u,
             ctx)) {
         return 0;
     }
@@ -114,7 +147,7 @@ cell DispatchOrmQuery(
     std::string query_str;
     std::vector<std::uint64_t> bound_var_ids;
     std::string err;
-    if (!orm->GenerateQuery(op, handle, query_str, bound_var_ids, err)) {
+    if (!orm->GenerateQuery(op, handle, query_str, bound_var_ids, err, only_columns ? &columns : nullptr)) {
         Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "orm error: " + err);
         return 0;
     }
@@ -264,6 +297,12 @@ cell AMX_NATIVE_CALL orm_update(AMX* amx, cell* params) {
     }, "dss");
 }
 
+cell AMX_NATIVE_CALL orm_update_columns(AMX* amx, cell* params) {
+    return GuardNative<0>(amx, params, "orm_update_columns", 4, [&]() -> cell {
+        return DispatchOrmQuery(amx, params, orm::OrmQueryType::Update, "orm_update_columns", 3);
+    }, "dsss");
+}
+
 cell AMX_NATIVE_CALL orm_insert(AMX* amx, cell* params) {
     return GuardNative<0>(amx, params, "orm_insert", 3, [&]() -> cell {
         return DispatchOrmQuery(amx, params, orm::OrmQueryType::Insert, "orm_insert");
@@ -360,6 +399,27 @@ cell AMX_NATIVE_CALL orm_setkey(AMX* amx, cell* params) {
         LogDebugReturn(amx, "orm_setkey", 1);
         return 1;
     }, "ds");
+}
+
+cell AMX_NATIVE_CALL orm_setnull(AMX* amx, cell* params) {
+    return GuardNative<0>(amx, params, "orm_setnull", 3, [&]() -> cell {
+        auto orm = RequireOrm(amx, params[1], "orm_setnull");
+        if (!orm) {
+            return 0;
+        }
+        std::string column_name;
+        if (!amx_str::Read(amx, params[2], column_name)) {
+            Logger::Instance().LogNative(LogLevel::Error, amx, "orm_setnull", "invalid string parameter");
+            return 0;
+        }
+        std::string err;
+        if (!orm->SetNullValue(column_name, params[3], err)) {
+            Logger::Instance().LogNative(LogLevel::Error, amx, "orm_setnull", "orm error: " + err);
+            return 0;
+        }
+        LogDebugReturn(amx, "orm_setnull", 1);
+        return 1;
+    }, "dsd");
 }
 
 } // namespace mysqlplus::natives

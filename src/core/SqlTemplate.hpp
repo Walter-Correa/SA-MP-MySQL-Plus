@@ -20,6 +20,9 @@ struct SqlTemplate {
 // backslash_escapes is false when the session uses the NO_BACKSLASH_ESCAPES sql_mode.
 SqlTemplate ParseSqlTemplate(std::string_view sql, bool backslash_escapes = true);
 
+// First word of the query in upper case, after spaces and comments.
+std::string FirstSqlWord(std::string_view sql);
+
 // What a query does to the transaction it runs in, as far as its text tells.
 enum class TransactionEffect {
     Stays,  // rows, savepoints, variables: undone by ROLLBACK

@@ -169,11 +169,20 @@ public:
     bool SetActive(std::uint32_t id);
     void UnsetActive();
 
+    // The active cache of the script, put aside while the plugin calls another public of it.
+    struct ActiveCache {
+        std::shared_ptr<ResultSet> result;
+        std::uint32_t id = 0;
+    };
+    ActiveCache TakeActive();
+    void RestoreActive(ActiveCache active);
+
     bool IsAnyActive() const { return active_result_ != nullptr; }
     bool IsValid(std::uint32_t id) const;
     ResultSet* GetActive() const { return active_result_.get(); }
     // Saved cache by id, or nullptr.
     ResultSet* GetSaved(std::uint32_t id) const;
+    std::size_t SavedCount() const { return saved_.size(); }
 
 private:
     CacheManager() = default;

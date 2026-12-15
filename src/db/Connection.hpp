@@ -3,6 +3,7 @@
 #include "core/Options.hpp"
 #include "db/Query.hpp"
 #include "db/Result.hpp"
+#include "db/TransactionWatch.hpp"
 
 #include <mysql.h>
 #include <atomic>
@@ -109,7 +110,11 @@ public:
 
     const ConnectionStats& Stats() const noexcept { return stats_; }
     // For a query that the plugin refused because the database is offline.
-    void CountRefusedQuery() noexcept { stats_.errors.fetch_add(1u, std::memory_order_relaxed); }
+    void NoteRefusedQuery(QueryOutcome& refused);
+    // The server thread waits for the queries of this connection, so SYNC_QUERY_TIMEOUT_MS applies to them.
+    void ApplySyncQueryTimeout() noexcept { sync_query_timeout_ = true; }
+    // The transaction that was followed on this connection is over, whatever its end was.
+    void ForgetTransaction();
     static bool IsTransportDisconnectError(unsigned int err_no);
 
     static bool ApplyTcpKeepalive(std::uintptr_t socket_fd);
@@ -122,6 +127,7 @@ public:
     }
 
 private:
+    struct ScopedIoDeadline;
     bool OpenPhysicalConnection(bool is_reconnect);
     bool EnsureReadyForQuery(bool worker_check_pending, bool* out_attempted_network);
     bool TryReconnectWithBackoff(bool worker_check_pending);
@@ -130,6 +136,14 @@ private:
     void RecordDisconnectLocked(unsigned int err_no, std::string err_msg, bool advance_backoff);
     void RecordRetryBackoffLocked(unsigned int err_no, std::chrono::steady_clock::time_point now);
     void PublishLastError(unsigned int err_no, std::string err_msg);
+    bool InTransactionLocked() const noexcept;
+    std::uint32_t QueryTimeoutMs() const noexcept;
+    static std::string TimeoutMessage(std::uint32_t timeout_ms);
+    // True when the call that just failed reached SYNC_QUERY_TIMEOUT_MS: its error is published and the connection closed.
+    bool CloseAfterTimeoutLocked(std::uint32_t timeout_ms);
+    // SYNC_QUERY_TIMEOUT_MS also shortens the reconnect and the ping that a query may need first, down to 1 second.
+    std::chrono::milliseconds PrepareLimit(std::chrono::milliseconds usual) const noexcept;
+    void FollowTransactionLocked(QueryOutcome& outcome, std::string_view sql, bool in_trans_before);
     void CountQueryLocked(bool ok, std::uint64_t total_ns) noexcept;
     bool SyncPendingCharsetStateLocked();
     void ConsumePendingCharsetLocked();
@@ -185,6 +199,8 @@ private:
     bool trans_lost_ = false;
 
     ConnectionStats stats_;
+    TransactionWatch transaction_watch_;
+    bool sync_query_timeout_ = false;
     AnswerWait answer_wait_;
 
     unsigned int last_errno_ = 0;

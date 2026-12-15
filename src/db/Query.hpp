@@ -32,6 +32,8 @@ struct QueryOutcome {
     std::uint64_t total_ns = 0;
     // There was no connection, so the database never saw the query.
     bool not_sent = false;
+    // For the log: this query ended a transaction that was saved only in part.
+    std::string warning;
 };
 
 struct QueryTask {

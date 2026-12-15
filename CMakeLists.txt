@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(SampMySQLPlus
-    VERSION 1.1.0
+    VERSION 1.2.0
     DESCRIPTION "Modern 32-bit MySQL/MariaDB plugin and component for SA-MP and open.mp"
     LANGUAGES C CXX
 )
@@ -159,6 +159,7 @@ add_library(mysqlplus_db STATIC
     src/db/Handle.cpp
     src/db/Result.cpp
     src/db/Transaction.cpp
+    src/db/TransactionWatch.cpp
     src/db/Worker.cpp
     src/orm/Orm.cpp
 )

@@ -225,6 +225,22 @@ int AcceptTlsWithoutCaVerification(MARIADB_TLS* ctls, unsigned int /*flags*/) no
 
 } // namespace
 
+// Limits the network waits of this connection while it lives; a zero limit waits as long as the connection lasts.
+struct Connection::ScopedIoDeadline {
+    Connection* conn;
+    ScopedIoDeadline(Connection* c, std::chrono::milliseconds limit) noexcept : conn(c) {
+        conn->io_timed_out_ = false;
+        conn->io_deadline_ = limit.count() > 0 ? std::chrono::steady_clock::now() + limit
+                                               : std::chrono::steady_clock::time_point{};
+    }
+    ~ScopedIoDeadline() {
+        conn->io_deadline_ = {};
+        conn->io_timed_out_ = false;
+    }
+    ScopedIoDeadline(const ScopedIoDeadline&) = delete;
+    ScopedIoDeadline& operator=(const ScopedIoDeadline&) = delete;
+};
+
 Connection::Connection(
     std::string host,
     std::string user,
@@ -390,7 +406,70 @@ void Connection::DropConnection() {
 
 bool Connection::InTransaction() const {
     std::lock_guard<std::mutex> lock(mutex_);
+    return InTransactionLocked();
+}
+
+bool Connection::InTransactionLocked() const noexcept {
     return connected_ && (server_status_ & SERVER_STATUS_IN_TRANS) != 0;
+}
+
+std::uint32_t Connection::QueryTimeoutMs() const noexcept {
+    return sync_query_timeout_ ? Options::Instance().SyncQueryTimeoutMs() : 0u;
+}
+
+std::chrono::milliseconds Connection::PrepareLimit(std::chrono::milliseconds usual) const noexcept {
+    const std::uint32_t timeout_ms = QueryTimeoutMs();
+    if (timeout_ms == 0) {
+        return usual;
+    }
+    return std::clamp(std::chrono::milliseconds(timeout_ms), std::chrono::milliseconds(1000), usual);
+}
+
+std::string Connection::TimeoutMessage(std::uint32_t timeout_ms) {
+    return "no answer from the database in " + std::to_string(timeout_ms) +
+           " ms (SYNC_QUERY_TIMEOUT_MS); the connection was closed, but the database may still finish the query";
+}
+
+bool Connection::CloseAfterTimeoutLocked(std::uint32_t timeout_ms) {
+    if (!io_timed_out_) {
+        return false;
+    }
+    RecordDisconnectLocked(CR_SERVER_LOST, TimeoutMessage(timeout_ms), false);
+    return true;
+}
+
+void Connection::FollowTransactionLocked(QueryOutcome& outcome, std::string_view sql, bool in_trans_before) {
+    // The text of the query may have been moved to the outcome or to its result.
+    if (!outcome.sql.empty()) {
+        sql = outcome.sql;
+    } else if (outcome.result && !outcome.result->ExecutedQuery().empty()) {
+        sql = outcome.result->ExecutedQuery();
+    }
+    TransactionWatch::Event e;
+    e.sql = sql;
+    e.ok = outcome.ok;
+    e.in_trans_before = in_trans_before;
+    e.in_trans_after = InTransactionLocked();
+    e.err_no = outcome.err_no;
+    e.err_msg = outcome.err_msg;
+    try {
+        outcome.warning = transaction_watch_.OnQuery(e);
+    } catch (const std::bad_alloc&) {
+        transaction_watch_.Reset(); // only the log depends on it
+    }
+}
+
+void Connection::NoteRefusedQuery(QueryOutcome& refused) {
+    stats_.errors.fetch_add(1u, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool in_trans = InTransactionLocked();
+    refused.warning =
+        transaction_watch_.OnQuery({refused.sql, false, in_trans, in_trans, refused.err_no, refused.err_msg});
+}
+
+void Connection::ForgetTransaction() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    transaction_watch_.Reset();
 }
 
 void Connection::CountQueryLocked(bool ok, std::uint64_t total_ns) noexcept {
@@ -917,17 +996,8 @@ bool Connection::OpenPhysicalConnection(bool is_reconnect) {
     }
 #endif
 
-    struct ScopedIoDeadline {
-        Connection* conn;
-        ScopedIoDeadline(Connection* c, std::chrono::steady_clock::time_point dl) noexcept : conn(c) {
-            conn->io_timed_out_ = false;
-            conn->io_deadline_ = dl;
-        }
-        ~ScopedIoDeadline() {
-            conn->io_deadline_ = {};
-            conn->io_timed_out_ = false;
-        }
-    } io_deadline_scope(this, std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec));
+    const std::chrono::milliseconds usual_limit = std::chrono::seconds(timeout_sec);
+    ScopedIoDeadline io_deadline_scope(this, is_reconnect ? PrepareLimit(usual_limit) : usual_limit);
 
     MYSQL* res = mysql_real_connect(
         mysql,
@@ -940,11 +1010,14 @@ bool Connection::OpenPhysicalConnection(bool is_reconnect) {
         connect_flags);
 
     if (!res) {
-        const unsigned int err_no = mysql_errno(mysql) ? mysql_errno(mysql) : CR_CONNECTION_ERROR;
+        const bool deadline_reached = io_timed_out_ || HasIoDeadlineExpiredLocked();
+        unsigned int err_no = mysql_errno(mysql) ? mysql_errno(mysql) : CR_CONNECTION_ERROR;
+        if (deadline_reached && err_no == CR_SSL_CONNECTION_ERROR) {
+            err_no = CR_SERVER_LOST; // OpenSSL: the time ended during the TLS handshake, not a wrong certificate
+        }
         const char* err_raw = mysql_error(mysql);
         std::string err_msg = (err_raw && err_raw[0] != '\0') ? err_raw : "unknown connection error";
-        const bool timed_out =
-            (io_timed_out_ || HasIoDeadlineExpiredLocked()) && !IsPermanentConnectError(err_no);
+        const bool timed_out = deadline_reached && !IsPermanentConnectError(err_no);
         mysql_close(mysql);
 
         had_failed_connect_atomic_.store(true, std::memory_order_release);
@@ -1145,7 +1218,7 @@ bool Connection::EnsureReadyForQuery(bool worker_check_pending, bool* out_attemp
             *out_attempted_network = true;
         }
         io_timed_out_ = false;
-        io_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(kPingTimeoutSec);
+        io_deadline_ = std::chrono::steady_clock::now() + PrepareLimit(std::chrono::seconds(kPingTimeoutSec));
         const int ping_rc = mysql_ping(mysql_);
         const bool ping_timed_out = io_timed_out_ || HasIoDeadlineExpiredLocked();
         io_deadline_ = {};
@@ -1204,6 +1277,7 @@ QueryOutcome Connection::ExecuteQuery(
     }
 
     try {
+        const bool in_trans_before = InTransactionLocked();
         const bool report_lost_transaction = trans_lost_;
         if (report_lost_transaction) {
             trans_lost_ = false;
@@ -1225,7 +1299,8 @@ QueryOutcome Connection::ExecuteQuery(
                 outcome.sql.assign(sql);
             }
             outcome.total_ns = elapsed_ns();
-            CountRefusedQuery();
+            stats_.errors.fetch_add(1u, std::memory_order_relaxed);
+            FollowTransactionLocked(outcome, sql, in_trans_before);
             return outcome;
         }
 
@@ -1241,18 +1316,35 @@ QueryOutcome Connection::ExecuteQuery(
         bool must_close_conn = false;
         bool failed_on_send = false;
 
-        auto rs = ResultSet::ExecuteAndReadAll(
-            mysql_,
-            sql,
-            want_data,
-            exec_ns,
-            err_no,
-            err_msg,
-            partial,
-            must_close_conn,
-            &failed_on_send,
-            movable_sql,
-            &answer_wait_);
+        const auto run_query = [&](AnswerWait* answer_wait) {
+            const std::uint32_t timeout_ms = QueryTimeoutMs();
+            ScopedIoDeadline deadline(this, std::chrono::milliseconds(timeout_ms));
+            auto result = ResultSet::ExecuteAndReadAll(
+                mysql_,
+                sql,
+                want_data,
+                exec_ns,
+                err_no,
+                err_msg,
+                partial,
+                must_close_conn,
+                &failed_on_send,
+                movable_sql,
+                answer_wait);
+            if (io_timed_out_ && err_no != 0) {
+                // The error may also be an answer of the database, with the rest of the results still on its way.
+                if (err_no < 1000u || (err_no >= 2000u && err_no < 3000u) || err_no >= 5000u) {
+                    err_no = CR_SERVER_LOST;
+                    err_msg = TimeoutMessage(timeout_ms);
+                }
+                must_close_conn = true;
+                failed_on_send = false;
+                // While the deadline is still set, so that the close does not wait for the network either.
+                ClosePhysicalLocked();
+            }
+            return result;
+        };
+        auto rs = run_query(&answer_wait_);
 
         if (must_close_conn) {
             RecordDisconnectLocked(err_no, err_msg, false);
@@ -1268,17 +1360,7 @@ QueryOutcome Connection::ExecuteQuery(
                 partial = false;
                 must_close_conn = false;
                 failed_on_send = false;
-                rs = ResultSet::ExecuteAndReadAll(
-                    mysql_,
-                    sql,
-                    want_data,
-                    exec_ns,
-                    err_no,
-                    err_msg,
-                    partial,
-                    must_close_conn,
-                    &failed_on_send,
-                    movable_sql);
+                rs = run_query(nullptr);
 
                 if (must_close_conn || (err_no != 0 && IsTransportDisconnectError(err_no))) {
                     RecordDisconnectLocked(err_no, err_msg, false);
@@ -1337,6 +1419,7 @@ QueryOutcome Connection::ExecuteQuery(
             }
             PublishLastError(err_no, err_msg);
         }
+        FollowTransactionLocked(outcome, sql, in_trans_before);
     } catch (const std::exception& ex) {
         std::string preserved_sql;
         if (movable_sql && !movable_sql->empty()) {
@@ -1437,7 +1520,12 @@ bool Connection::SetCharset(std::string_view charset, bool& out_should_propagate
     }
 
     if (connected_ && mysql_) {
+        const std::uint32_t timeout_ms = QueryTimeoutMs();
+        ScopedIoDeadline deadline(this, std::chrono::milliseconds(timeout_ms));
         if (!ApplyCharsetOnConnectedMysql(mysql_, cs)) {
+            if (CloseAfterTimeoutLocked(timeout_ms)) {
+                return false;
+            }
             const unsigned int err_no = mysql_errno(mysql_);
             const char* msg = mysql_error(mysql_);
             PublishLastError(err_no, msg ? msg : "failed to set character set");
@@ -1487,9 +1575,14 @@ bool Connection::GetStatus(
     if (out_attempted_network) {
         *out_attempted_network = true;
     }
+    const std::uint32_t timeout_ms = QueryTimeoutMs();
+    ScopedIoDeadline deadline(this, std::chrono::milliseconds(timeout_ms));
     const char* stat = mysql_stat(mysql_);
-    if (!stat) {
-        const unsigned int err_no = mysql_errno(mysql_);
+    const unsigned int err_no = mysql_errno(mysql_);
+    if (!stat || err_no != 0) { // the connector returns the text of the error, not a null pointer
+        if (CloseAfterTimeoutLocked(timeout_ms)) {
+            return false;
+        }
         const char* msg = mysql_error(mysql_);
         std::string err_msg = msg ? msg : "mysql_stat failed";
         if (IsTransportDisconnectError(err_no)) {

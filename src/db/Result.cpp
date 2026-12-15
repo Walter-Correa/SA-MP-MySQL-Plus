@@ -680,6 +680,21 @@ void CacheManager::UnsetActive() {
     active_id_ = 0;
 }
 
+CacheManager::ActiveCache CacheManager::TakeActive() {
+    ActiveCache active{std::move(active_result_), active_id_};
+    UnsetActive();
+    return active;
+}
+
+void CacheManager::RestoreActive(ActiveCache active) {
+    if (active.id != 0 && GetSaved(active.id) != active.result.get()) {
+        UnsetActive(); // deleted meanwhile
+        return;
+    }
+    active_result_ = std::move(active.result);
+    active_id_ = active.id;
+}
+
 ResultSet* CacheManager::GetSaved(std::uint32_t id) const {
     auto it = saved_.find(id);
     return it != saved_.end() ? it->second.get() : nullptr;

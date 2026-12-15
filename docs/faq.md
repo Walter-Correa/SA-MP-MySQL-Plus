@@ -21,7 +21,7 @@ Short answers to common questions, with links to the pages that have the details
 
 ### 2. "Plugin failed to load", "Function not registered" or "Run time error 19"
 * Load one MySQL plugin only. Remove any other `mysql` entry from `plugins` (SA-MP) or from `components/`/`plugins/` (open.mp).
-* Check the server log for ` >> plugin.mysql: SA-MP-MySQL-Plus v1.1.0 successfully loaded.`. Without that line the plugin did not load, so its natives are missing for every script.
+* Check the server log for ` >> plugin.mysql: SA-MP-MySQL-Plus v1.2.0 successfully loaded.`. Without that line the plugin did not load, so its natives are missing for every script.
 * Use the `a_mysql.inc` of this release. A script compiled with the R41-4 include also runs.
 
 ### 3. Which old files do I delete?
@@ -83,11 +83,11 @@ Each kind of query runs on a different connection (main, query connection, pool)
 ### 17. How do I run a transaction?
 Use `mysql_transaction_create`, `mysql_transaction_add` and `mysql_transaction_commit` ([API Reference](api-reference.md#5-transactions)): the queries are saved together or not at all, and the callback says which.
 
-The R41-4 way also works: send `START TRANSACTION`, the changes and `COMMIT` with `mysql_tquery` on the same handle. It has no automatic `ROLLBACK`, so after an error the later queries are still saved. Do not use `mysql_pquery` for it and do not mix in `mysql_query`, which use other connections.
+The R41-4 way also works: send `START TRANSACTION`, the changes and `COMMIT` with `mysql_tquery` on the same handle. It has no automatic `ROLLBACK`, so after an error the later queries are still saved; the plugin logs the WARNING `transaction saved only in part: ...` when that happens. Do not use `mysql_pquery` for it and do not mix in `mysql_query`, which use other connections.
 
 ### 18. My callback did not run
 * The query failed: the callback is skipped and `OnQueryError` is called instead. There are two exceptions: `mysql_tquery_file` runs its callback once at the end of the file, and `mysql_transaction_commit` runs it with `success` `false`.
-* `mysql_query`, `mysql_stmt_query` and `mysql_query_file` never call `OnQueryError`: check its return value and `mysql_errno`.
+* `mysql_query`, `mysql_stmt_query` and `mysql_query_file` call `OnQueryError` only after `mysql_global_options(SYNC_QUERY_ERROR_CALLBACK, true)`; otherwise check the return value and `mysql_errno`.
 * A failed ORM query calls `OnQueryError` with the ORM callback name; the ORM callback is skipped.
 * `OnQueryError` receives the callback name and the query text, not the callback parameters. To know the player, put it in the query, for example `... /* playerid=%d */`.
 
@@ -114,14 +114,16 @@ With PawnPlus 1.5.3 on SA-MP 0.3.7-R3 and open.mp (component and legacy plugin, 
 * `mysql_log(ALL)` writes a line per native call and per query; use it only while looking for a problem.
 
 ### 24. Can I limit how long a query runs?
-The plugin sets no time limit on a running query. The database can: on MySQL, `SELECT /*+ MAX_EXECUTION_TIME(1000) */ ...` (milliseconds); on MariaDB, `SET STATEMENT max_statement_time=1 FOR SELECT ...` (seconds), which fails with error `1969`.
+For `mysql_query` and the other synchronous calls, yes: `mysql_global_options(SYNC_QUERY_TIMEOUT_MS, 3000)` makes the call fail with error `2013` after 3 seconds, so the server does not stay frozen. The database may still finish the query.
+
+Background queries have no limit in the plugin, because they do not stop the server. The database can stop a query by itself: on MySQL, `SELECT /*+ MAX_EXECUTION_TIME(1000) */ ...` (milliseconds); on MariaDB, `SET STATEMENT max_statement_time=1 FOR SELECT ...` (seconds), which fails with error `1969`.
 
 ---
 
 ## Cache and Values
 
 ### 25. The values I read belong to another query
-There is one active cache for the whole server. `mysql_query` with `use_cache = true` (the default) inside a callback replaces the callback's cache, even for another handle. Use `mysql_query(..., false)` when you do not need the result, or save the callback cache with `cache_save` and switch with `cache_set_active`. Every cache from `mysql_query` or `cache_save` stays in memory until `cache_delete`.
+There is one active cache for the whole server. `mysql_query` with `use_cache = true` (the default) inside a callback replaces the callback's cache, even for another handle. Use `mysql_query(..., false)` when you do not need the result, or save the callback cache with `cache_save` and switch with `cache_set_active`. Every cache from `mysql_query` or `cache_save` stays in memory until `cache_delete`; with 1000 of them saved at once, the log shows a WARNING with the script line that saved most of them.
 
 ### 26. `no active cache`, `invalid row index` or cache id `0`
 * `no active cache`: a cache native ran outside a query callback, after `cache_delete`, after a query that failed, or after `mysql_query(..., false)`, which gives no cache.
@@ -170,7 +172,9 @@ The charset of the text your players type. The database names are: `latin1` (Win
 Call `orm_setkey` after adding the variables. The key column is the `WHERE` of select, update and delete. It is left out of `INSERT`, and after an insert it receives the new `AUTO_INCREMENT` id. `orm_save` inserts when the key variable is `0` and updates otherwise.
 
 ### 36. Can the ORM write NULL?
-No. Use your own query for NULL, or remove that column with `orm_delvar`. When reading, a NULL leaves an integer or float variable unchanged and writes `NULL` into a string variable.
+Yes, for the columns that you choose with [`orm_setnull`](api-reference.md#orm_setnull). One value of the variable stands for NULL, when saving and when loading: `orm_setnull(orm, "faction_id", -1)`. For a string column it is the empty text: `orm_setnull(orm, "clan")`.
+
+Without it the ORM works as in R41-4: it never writes NULL, and when reading, a NULL leaves an integer or float variable unchanged and writes `NULL` into a string variable.
 
 ### 37. How do I see ORM errors?
 A failed ORM query calls `OnQueryError` with the ORM callback name and skips the ORM callback. `orm_errno` only says whether an `orm_select`/`orm_load` found a row (`ERROR_NO_DATA` inside its callback); it does not report SQL errors.

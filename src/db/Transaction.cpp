@@ -59,6 +59,9 @@ void RunAttempts(
                 "START TRANSACTION saves it before the new one begins");
         }
         QueryOutcome q = conn.ExecuteQuery("START TRANSACTION", false);
+        if (!q.warning.empty()) {
+            Logger::Instance().Log(LogLevel::Warning, q.warning);
+        }
         if (q.err_no != 0) {
             out.cancelled = conn.IsCancelRequested();
             const bool lost_now = Connection::IsTransportDisconnectError(q.err_no) && conn.ShouldAutoReconnect() &&
@@ -157,6 +160,8 @@ TransactionOutcome RunTransaction(
         out.err_msg = "out of memory";
         out.err_sql.clear();
     }
+    // The callback tells how this transaction ended.
+    conn.ForgetTransaction();
     return out;
 }
 

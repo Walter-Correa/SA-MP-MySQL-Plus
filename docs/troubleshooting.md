@@ -55,6 +55,7 @@ The log line is `error #<code> while executing query "<query>": <message>`.
 | :--- | :--- | :--- |
 | `2006` | `Server has gone away` | The connection was lost before the query was sent and could not be opened again (the database is down). The query was not run. |
 | `2013` | `Lost connection to server during query` | The connection was lost after the query was sent. The plugin does not send it again, because the database may have run it. |
+| `2013` | `no answer from the database in <ms> ms (SYNC_QUERY_TIMEOUT_MS); ...` | A synchronous query reached the limit set with `SYNC_QUERY_TIMEOUT_MS`. Use `mysql_tquery`, make the query faster (an index on the column in `WHERE`) or raise the limit. The database may have finished it. |
 | `1064` | `You have an error in your SQL syntax; ...` | Check the text built by `mysql_format`. Use `%e` for every string from players. |
 | `1146` | `Table '<db>.<table>' doesn't exist` | Wrong table or database name. |
 | `1153` | `Got a packet bigger than 'max_allowed_packet' bytes` | The query is larger than `max_allowed_packet` of the database. |
@@ -73,7 +74,9 @@ The log line is `error #<code> while executing query "<query>": <message>`.
 | `no active cache` | A cache native was called outside a query callback, after `cache_delete`, after a query that failed, or after `mysql_query(..., false)`, which gives no cache. |
 | `value 'NULL' is not a number` | The field is NULL. Check with `cache_is_value_null` or use `IFNULL(column, 0)` in the query. |
 | `duplicate connection detected` after `gmx` | The gamemode did not call `mysql_close` in `OnGameModeExit`. |
-| The server stops for a few seconds | A synchronous native (`mysql_query`, `mysql_stmt_query`, `mysql_query_file`, `mysql_connect`) waited for the database. See [Connection Behavior](connection-behavior.md#5-when-the-server-thread-waits). |
+| The server stops for a few seconds | A synchronous native (`mysql_query`, `mysql_stmt_query`, `mysql_query_file`, `mysql_connect`) waited for the database. `SYNC_QUERY_TIMEOUT_MS` limits that wait. See [Connection Behavior](connection-behavior.md#5-when-the-server-thread-waits). |
+| `transaction saved only in part: ...` in the log | A query of a transaction written by the script (`BEGIN` ... `COMMIT`) failed and the others were saved. The line shows the first query that failed. Use [`mysql_transaction_commit`](api-reference.md#5-transactions), which saves all or nothing. |
+| `<n> caches are saved at the same time and use memory until cache_delete` in the log | Results of `mysql_query` or `cache_save` are not deleted. Put a `cache_delete` after the script line in the message, or use `mysql_query(..., false)` when you do not read the result. |
 | `SA-MP-MySQL-Plus is already active in this process (do not load in both plugins/ and components/). Skipping duplicate instance.` | The plugin was loaded twice on open.mp. Load it from one folder only. |
 | `Tried to register native which is already registered: mysql_...` | R41-4 is still loaded next to the open.mp component. Remove `"mysql"` from `pawn.legacy_plugins` in `config.json` and delete the old `plugins/mysql.dll` or `plugins/mysql.so`. |
 | Accented letters come back wrong | After connecting, call `mysql_set_charset` with the charset of the text your players type, such as `latin1`, `cp1250` or `cp1251` ([FAQ 34](faq.md#34-which-charset-should-i-use)). |

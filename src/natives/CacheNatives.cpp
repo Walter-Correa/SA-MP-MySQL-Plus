@@ -4,6 +4,7 @@
 #include "core/Logger.hpp"
 #include "core/Numeric.hpp"
 #include "db/Result.hpp"
+#include "natives/AsyncDispatch.hpp"
 #include "natives/NativeGuard.hpp"
 
 #include <cstdint>
@@ -14,13 +15,6 @@
 namespace mysqlplus::natives {
 
 namespace {
-
-void LogDebugReturn(AMX* amx, std::string_view native_name, cell value) {
-    if (Logger::Instance().IsEnabled(LogLevel::Debug)) {
-        Logger::Instance().LogNative(LogLevel::Debug, amx, native_name,
-                                     "return value: '" + std::to_string(value) + "'");
-    }
-}
 
 db::ResultSet* RequireActiveResultSet(AMX* amx, std::string_view native_name) {
     db::ResultSet* rs = db::CacheManager::Instance().GetActive();
@@ -445,10 +439,14 @@ cell AMX_NATIVE_CALL cache_is_value_name_null(AMX* amx, cell* params) {
 cell AMX_NATIVE_CALL cache_save(AMX* amx, cell* params) {
     return GuardNative<0>(amx, params, "cache_save", 0, [&]() -> cell {
         bool had_active = false;
+        const std::size_t saved_before = db::CacheManager::Instance().SavedCount();
         const std::uint32_t id = db::CacheManager::Instance().SaveActive(had_active);
         if (!had_active) {
             Logger::Instance().LogNative(LogLevel::Error, amx, "cache_save", "no active cache");
             return 0;
+        }
+        if (db::CacheManager::Instance().SavedCount() != saved_before) {
+            NoteSavedCache(amx, id);
         }
         const cell ret_val = static_cast<cell>(id);
         LogDebugReturn(amx, "cache_save", ret_val);
@@ -664,6 +662,16 @@ cell AMX_NATIVE_CALL cache_get_string(AMX* amx, cell* params) {
             AssignStringCell(amx, params[3], params[4], data ? data : fallback.c_str(), "cache_get_string");
         return data ? written : 0;
     }, "dsrdsd");
+}
+
+cell AMX_NATIVE_CALL cache_get_string_length(AMX* amx, cell* params) {
+    return GuardNative<0>(amx, params, "cache_get_string_length", 3, [&]() -> cell {
+        const char* data = nullptr;
+        FetchDirect(amx, params, params[3], "cache_get_string_length", data);
+        const cell ret_val = data ? static_cast<cell>(std::string_view(data).size()) : 0;
+        LogDebugReturn(amx, "cache_get_string_length", ret_val);
+        return ret_val;
+    }, "dsd");
 }
 
 cell AMX_NATIVE_CALL cache_is_null(AMX* amx, cell* params) {

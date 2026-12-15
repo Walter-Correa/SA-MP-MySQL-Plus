@@ -1,5 +1,5 @@
 /*
- * SA-MP-MySQL-Plus 1.1.0 - Examples.pwn
+ * SA-MP-MySQL-Plus 1.2.0 - Examples.pwn
  *
  * A complete gamemode that uses every native of a_mysql.inc the way a real server would:
  *
@@ -14,8 +14,8 @@
  *   9.  A transaction with ordered queries (mysql_tquery)
  *   10. Several statements in one query (MULTI_STATEMENTS)
  *   11. Player accounts with the ORM: load, register, log in, save
- *   12. ORM with an existing result (orm_apply_cache) and orm_delete
- *   13. Statements with ? parameters, and natives that return the value they read
+ *   12. ORM with an existing result (orm_apply_cache), NULL, saving some columns, and orm_delete
+ *   13. Statements with ? parameters (from the script or a .sql file), and natives that return the value they read
  *   14. A transaction that is saved completely or not at all (mysql_transaction_*)
  *   15. Connection state, slow queries and statistics
  *
@@ -137,6 +137,11 @@ bool:Db_Connect()
 
 	// A query that takes 250 ms or more logs a WARNING with the script line that sent it (section 15).
 	mysql_global_options(SLOW_QUERY_MS, 250);
+
+	// mysql_query fails with error 2013 after 5 seconds instead of keeping the server frozen, and its errors
+	// go to OnQueryError as well (both are off by default).
+	mysql_global_options(SYNC_QUERY_TIMEOUT_MS, 5000);
+	mysql_global_options(SYNC_QUERY_ERROR_CALLBACK, true);
 
 	// 4 pool connections for mysql_pquery (section 8). The handle keeps its options after they are destroyed.
 	new MySQLOpt:options = Db_CreateOptions(4, false);
@@ -777,7 +782,7 @@ public OnDemoAccountChecked()
 }
 
 // -----------------------------------------------------------------------------
-// 12. ORM with an existing result (orm_apply_cache) and orm_delete
+// 12. ORM with an existing result (orm_apply_cache), NULL, saving some columns, and orm_delete
 // -----------------------------------------------------------------------------
 
 enum E_TEMP_ROW
@@ -785,7 +790,8 @@ enum E_TEMP_ROW
 	tId,
 	tName[MAX_PLAYER_NAME],
 	tScore,
-	Float:tHealth
+	Float:tHealth,
+	tLastLogin[24]
 };
 new g_TempRow[E_TEMP_ROW];
 new ORM:g_TempOrm = MYSQL_INVALID_ORM;
@@ -797,13 +803,19 @@ Demo_OrmCache()
 	orm_addvar_string(g_TempOrm, g_TempRow[tName], MAX_PLAYER_NAME, "name");
 	orm_addvar_int(g_TempOrm, g_TempRow[tScore], "score");
 	orm_addvar_float(g_TempOrm, g_TempRow[tHealth], "health");
+	orm_addvar_string(g_TempOrm, g_TempRow[tLastLogin], 24, "last_login");
 	orm_setkey(g_TempOrm, "id");
+
+	// This column can be NULL: an empty text in tLastLogin is saved as NULL, and NULL is read as an empty text.
+	// For a number, choose the value that means NULL: orm_setnull(orm, "clan_id", -1).
+	orm_setnull(g_TempOrm, "last_login");
 
 	// health is not needed here: remove it, so orm_insert and orm_select leave that column alone.
 	orm_delvar(g_TempOrm, "health");
 
 	format(g_TempRow[tName], MAX_PLAYER_NAME, "Temp_%d", random(100000));
 	g_TempRow[tScore] = 1;
+	g_TempRow[tLastLogin][0] = EOS;
 	orm_insert(g_TempOrm, "OnTempInserted");
 }
 
@@ -811,7 +823,7 @@ forward OnTempInserted();
 public OnTempInserted()
 {
 	new query[96];
-	mysql_format(g_Db, query, sizeof(query), "SELECT id, name, score FROM ex_players WHERE id = %d", g_TempRow[tId]);
+	mysql_format(g_Db, query, sizeof(query), "SELECT id, name, score, last_login FROM ex_players WHERE id = %d", g_TempRow[tId]);
 	g_TempRow[tScore] = 0;
 	mysql_tquery(g_Db, query, "OnTempSelected");
 	return 1;
@@ -834,6 +846,9 @@ public OnTempReloaded()
 {
 	if (orm_errno(g_TempOrm) == ERROR_OK)
 	{
+		// Save only the score; the other columns keep what is in the database.
+		g_TempRow[tScore] = 2;
+		orm_update_columns(g_TempOrm, "score");
 		orm_delete(g_TempOrm, "OnTempDeleted");
 	}
 	return 1;
@@ -858,8 +873,19 @@ public OnTempDeleted()
 // Called once at startup. The plugin escapes and quotes the values: no %e, no quotes, no query array.
 Statements_Create()
 {
-	g_FindStmt = mysql_stmt_create(g_Db,
-		"SELECT id, name, money, health, is_vip, last_login FROM ex_players WHERE score >= ? AND name <> ? ORDER BY score DESC LIMIT ?");
+	// A long query is easier to read in a .sql file than in the script.
+	new const find[][] =
+	{
+		"-- Best players: lowest score, name to leave out, number of rows",
+		"SELECT id, name, money, health, is_vip, last_login",
+		"FROM ex_players",
+		"WHERE score >= ? AND name <> ?",
+		"ORDER BY score DESC",
+		"LIMIT ?"
+	};
+	File_WriteLines("ex_find.sql", find, sizeof(find));
+	g_FindStmt = mysql_stmt_create_file(g_Db, "ex_find.sql");
+
 	g_MoneyStmt = mysql_stmt_create(g_Db, "UPDATE ex_players SET money = money + ? WHERE name = ?");
 }
 
@@ -879,6 +905,10 @@ public OnPlayersFound(min_score)
 	{
 		// The value is the return value. NULL gives the default, here "never".
 		new name[MAX_PLAYER_NAME], last_login[24];
+		if (cache_get_string_length(r, "name") >= sizeof(name))
+		{
+			continue; // longer than the array: the text would be cut
+		}
 		cache_get_string(r, "name", name);
 		cache_get_string(r, "last_login", last_login, sizeof(last_login), "never");
 		printf("[Examples]   %s: $%d, health %.1f, VIP %d, last login %s", name,
@@ -1080,7 +1110,7 @@ public OnPlayerCommandText(playerid, cmdtext[])
 
 // Called for every query that fails in the background: mysql_tquery, mysql_pquery, mysql_stmt_tquery,
 // mysql_stmt_pquery, mysql_transaction_commit, mysql_tquery_file and ORM.
-// mysql_query, mysql_stmt_query and mysql_query_file do not call it: check mysql_errno after them.
+// mysql_query, mysql_stmt_query and mysql_query_file call it because of SYNC_QUERY_ERROR_CALLBACK (Db_Connect).
 public OnQueryError(errorid, const error[], const callback[], const query[], MySQL:handle)
 {
 	printf("[Examples] query error %d on handle %d (callback \"%s\"): %s", errorid, _:handle, callback, error);

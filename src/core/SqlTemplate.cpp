@@ -150,6 +150,11 @@ SqlTemplate ParseSqlTemplate(std::string_view sql, bool backslash_escapes) {
     return tpl;
 }
 
+std::string FirstSqlWord(std::string_view sql) {
+    std::size_t pos = 0;
+    return ReadWord(sql, pos);
+}
+
 TransactionEffect ClassifyForTransaction(std::string_view sql, bool backslash_escapes, std::string& out_keyword) {
     std::size_t pos = 0;
     out_keyword = ReadWord(sql, pos);

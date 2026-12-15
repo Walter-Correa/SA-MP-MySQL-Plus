@@ -6,15 +6,16 @@
 #include "core/Logger.hpp"
 #include "core/Options.hpp"
 
+#include <algorithm>
+#include <map>
+#include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace mysqlplus::natives {
 
-void LogDebugReturn(AMX* amx, std::string_view native_name, cell value) {
-    if (Logger::Instance().IsEnabled(LogLevel::Debug)) {
-        Logger::Instance().LogNative(LogLevel::Debug, amx, native_name,
-                                     "return value: '" + std::to_string(value) + "'");
-    }
+void WriteDebugReturn(AMX* amx, std::string_view native_name, cell value) {
+    Logger::Instance().LogNative(LogLevel::Debug, amx, native_name, "return value: '" + std::to_string(value) + "'");
 }
 
 std::shared_ptr<db::Handle> RequireHandle(AMX* amx, cell raw_id, std::string_view native_name) {
@@ -96,16 +97,20 @@ bool AsyncDispatchContext::Prepare(
     out.deferred_logcore_trace.clear();
     if (Logger::Instance().IsEnabled(LogLevel::Error) ||
         (Options::Instance().SlowQueryMs() != 0 && Logger::Instance().IsEnabled(LogLevel::Warning))) {
-        if (Logger::Instance().IsLogCoreTraceActive()) {
-            out.deferred_logcore_trace = Logger::Instance().CaptureLogCoreTrace(amx);
-        } else {
-            out.deferred_trace = debug_trace::CaptureAddresses(amx);
-        }
+        out.CaptureTrace();
     }
     return true;
 }
 
-void AsyncDispatchContext::LogWithOrigin(LogLevel level, const std::string& msg) const {
+void ScriptOrigin::CaptureTrace() {
+    if (Logger::Instance().IsLogCoreTraceActive()) {
+        deferred_logcore_trace = Logger::Instance().CaptureLogCoreTrace(amx);
+    } else {
+        deferred_trace = debug_trace::CaptureAddresses(amx);
+    }
+}
+
+void ScriptOrigin::LogWithOrigin(LogLevel level, const std::string& msg) const {
     if (Logger::Instance().IsLogCoreTraceActive()) {
         Logger::Instance().LogWithLogCoreTrace(level, msg, deferred_logcore_trace);
         return;
@@ -137,22 +142,122 @@ std::string_view OutcomeSql(const db::QueryOutcome& outcome, std::string_view fa
 
 } // namespace
 
-void ReportSlowSyncQuery(AMX* amx, const db::QueryOutcome& outcome, std::string_view sql) {
-    if (!Options::Instance().IsSlow(outcome.total_ns) || !Logger::Instance().IsEnabled(LogLevel::Warning)) {
+void ReportSyncWarnings(AMX* amx, const db::QueryOutcome& outcome, std::string_view sql) {
+    const bool slow = Options::Instance().IsSlow(outcome.total_ns);
+    if ((!slow && outcome.warning.empty()) || !Logger::Instance().IsEnabled(LogLevel::Warning)) {
         return;
     }
-    Logger::Instance().Log(LogLevel::Warning,
-                           FormatSlowQuery(outcome.total_ns, OutcomeSql(outcome, sql), true),
-                           debug_trace::CaptureAndResolve(amx));
+    const std::string trace = debug_trace::CaptureAndResolve(amx);
+    if (slow) {
+        Logger::Instance().Log(
+            LogLevel::Warning, FormatSlowQuery(outcome.total_ns, OutcomeSql(outcome, sql), true), trace);
+    }
+    if (!outcome.warning.empty()) {
+        Logger::Instance().Log(LogLevel::Warning, outcome.warning, trace);
+    }
 }
 
-void PostSlowQuery(const AsyncDispatchContext& ctx, const db::QueryOutcome& outcome, const std::string& sql) {
-    if (!Options::Instance().IsSlow(outcome.total_ns) || !Logger::Instance().IsEnabled(LogLevel::Warning)) {
+void PostQueryWarnings(const AsyncDispatchContext& ctx, const db::QueryOutcome& outcome, const std::string& sql) {
+    const bool slow = Options::Instance().IsSlow(outcome.total_ns);
+    if ((!slow && outcome.warning.empty()) || !Logger::Instance().IsEnabled(LogLevel::Warning)) {
         return;
     }
-    Dispatcher::Instance().Post([ctx, msg = FormatSlowQuery(outcome.total_ns, OutcomeSql(outcome, sql), false)]() {
-        ctx.LogWithOrigin(LogLevel::Warning, msg);
-    });
+    Dispatcher::Instance().Post(
+        [ctx, warning = outcome.warning,
+         slow_msg = slow ? FormatSlowQuery(outcome.total_ns, OutcomeSql(outcome, sql), false) : std::string{}]() {
+            if (!slow_msg.empty()) {
+                ctx.LogWithOrigin(LogLevel::Warning, slow_msg);
+            }
+            if (!warning.empty()) {
+                ctx.LogWithOrigin(LogLevel::Warning, warning);
+            }
+        });
+}
+
+void ReportSyncQueryError(AMX* amx, db::Handle& handle, const db::QueryOutcome& outcome) {
+    if (Logger::Instance().IsEnabled(LogLevel::Error)) {
+        Logger::Instance().Log(LogLevel::Error, FormatQueryErrorLog(outcome), debug_trace::CaptureAndResolve(amx));
+    }
+    if (!Options::Instance().GetGlobal(GlobalOption::SyncQueryErrorCallback)) {
+        return;
+    }
+    // The script is in the middle of a native: whatever OnQueryError does with caches and queries, the script finds
+    // its active cache and mysql_errno as this query left them.
+    auto active = db::CacheManager::Instance().TakeActive();
+    // The log finds the script line of the native through these two, and running a public changes them.
+    const cell cip = amx->cip;
+    const cell frm = amx->frm;
+    DispatchOnQueryError(amx, ScriptRegistry::Instance().GetGeneration(amx), outcome.err_no, outcome.err_msg, {},
+                         outcome.sql, handle.Id(), Callback::ActiveErrorDepth());
+    amx->cip = cip;
+    amx->frm = frm;
+    db::CacheManager::Instance().RestoreActive(std::move(active));
+    handle.SetLastError(outcome.err_no, outcome.err_msg);
+}
+
+namespace {
+
+constexpr std::size_t kManyCachesWarnAt = 1000;
+// The script lines cost a little time to find, so they are kept only for the caches saved above this number.
+constexpr std::size_t kKeepCacheOriginAt = kManyCachesWarnAt / 2;
+
+struct CacheOrigin : ScriptOrigin {
+    std::vector<ucell> stack;
+};
+
+// Server thread only.
+std::unordered_map<std::uint32_t, CacheOrigin> g_cache_origins;
+std::size_t g_next_cache_warning = kManyCachesWarnAt;
+
+} // namespace
+
+void NoteSavedCache(AMX* amx, std::uint32_t cache_id) {
+    const auto& caches = db::CacheManager::Instance();
+    const std::size_t count = caches.SavedCount();
+    if (count < kKeepCacheOriginAt) {
+        g_cache_origins.clear();
+        return;
+    }
+    if (!Logger::Instance().IsEnabled(LogLevel::Warning)) {
+        return;
+    }
+    CacheOrigin origin;
+    origin.amx = amx;
+    origin.generation = ScriptRegistry::Instance().GetGeneration(amx);
+    origin.stack = debug_trace::CaptureAddresses(amx);
+    origin.CaptureTrace();
+    g_cache_origins.insert_or_assign(cache_id, std::move(origin));
+    if (count < g_next_cache_warning) {
+        return;
+    }
+    g_next_cache_warning = count * 2u;
+
+    std::map<std::tuple<AMX*, std::uint64_t, std::vector<ucell>>, std::size_t> lines;
+    const CacheOrigin* most = nullptr;
+    std::size_t most_count = 0;
+    std::size_t known = 0;
+    for (const auto& [id, o] : g_cache_origins) {
+        if (!caches.IsValid(id)) {
+            continue;
+        }
+        ++known;
+        const std::size_t n = ++lines[{o.amx, o.generation, o.stack}];
+        if (n > most_count) {
+            most_count = n;
+            most = &o;
+        }
+    }
+    most->LogWithOrigin(LogLevel::Warning,
+                        std::to_string(count) +
+                            " caches are saved at the same time and use memory until cache_delete; " +
+                            (most->stack.empty() ? std::string("compile the script with -d3 to see the line that saves them")
+                                                 : std::to_string(most_count) + " of the last " + std::to_string(known) +
+                                                       " were created by the same script line"));
+}
+
+void ForgetSavedCaches() {
+    g_cache_origins.clear();
+    g_next_cache_warning = kManyCachesWarnAt;
 }
 
 void AsyncDispatchContext::ReportQueryError(
@@ -197,13 +302,10 @@ void AsyncDispatchContext::ExecuteCallback(
 
 cell RunSyncQuery(AMX* amx, db::Handle& handle, std::string query, bool use_cache, std::string_view native_name) {
     db::QueryOutcome outcome = handle.ExecuteSync(query, use_cache, &query);
-    ReportSlowSyncQuery(amx, outcome, query);
+    ReportSyncWarnings(amx, outcome, query);
 
     if (outcome.err_no != 0) {
-        if (Logger::Instance().IsEnabled(LogLevel::Error)) {
-            const std::string trace = debug_trace::CaptureAndResolve(amx);
-            Logger::Instance().Log(LogLevel::Error, FormatQueryErrorLog(outcome), trace);
-        }
+        ReportSyncQueryError(amx, handle, outcome);
         if (!(outcome.partial_with_error && use_cache && outcome.result)) {
             if (use_cache) {
                 db::CacheManager::Instance().UnsetActive();
@@ -215,8 +317,9 @@ cell RunSyncQuery(AMX* amx, db::Handle& handle, std::string query, bool use_cach
 
     cell ret_val = 0;
     if (use_cache && outcome.result) {
-        ret_val = static_cast<cell>(
-            db::CacheManager::Instance().SavePersistentAndActivate(std::move(outcome.result)));
+        const std::uint32_t id = db::CacheManager::Instance().SavePersistentAndActivate(std::move(outcome.result));
+        NoteSavedCache(amx, id);
+        ret_val = static_cast<cell>(id);
     }
 
     LogDebugReturn(amx, native_name, ret_val);
@@ -250,7 +353,7 @@ bool SubmitAsyncQuery(
                         after_callback = std::move(after_callback)](db::QueryOutcome&& outcome) mutable {
         const bool slow = Options::Instance().IsSlow(outcome.total_ns) &&
                           Logger::Instance().IsEnabled(LogLevel::Warning);
-        if (outcome.err_no == 0 && !has_post_action && !slow) {
+        if (outcome.err_no == 0 && !has_post_action && !slow && outcome.warning.empty()) {
             return;
         }
 
@@ -262,6 +365,9 @@ bool SubmitAsyncQuery(
                                      outcome = std::move(outcome)]() mutable {
             if (slow) {
                 ctx.LogWithOrigin(LogLevel::Warning, FormatSlowQuery(outcome.total_ns, OutcomeSql(outcome, {}), false));
+            }
+            if (!outcome.warning.empty()) {
+                ctx.LogWithOrigin(LogLevel::Warning, outcome.warning);
             }
             if (outcome.err_no != 0) {
                 ctx.ReportQueryError(outcome.err_no, outcome.err_msg, outcome.sql);

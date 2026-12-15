@@ -16,7 +16,9 @@ namespace mysqlplus {
 enum class GlobalOption : std::int32_t {
     DuplicateConnections = 0,
     DuplicateConnectionWarning = 1,
-    SlowQueryMs = 2
+    SlowQueryMs = 2,
+    SyncQueryTimeoutMs = 3,
+    SyncQueryErrorCallback = 4
 };
 
 enum class OptionType : std::int32_t {
@@ -93,6 +95,9 @@ public:
         return limit != 0 && total_ns >= static_cast<std::uint64_t>(limit) * 1000000u;
     }
 
+    // Longest time the server waits for one query of mysql_query and its family; 0 waits forever.
+    std::uint32_t SyncQueryTimeoutMs() const noexcept { return sync_query_timeout_ms_.load(std::memory_order_relaxed); }
+
     static bool IsBoolOption(OptionType type);
     static bool IsIntOption(OptionType type);
     static bool IsStringOption(OptionType type);
@@ -106,7 +111,9 @@ private:
     bool duplicate_connections_ = false;
     bool duplicate_connection_warning_ = true;
     bool many_instances_warned_ = false;
+    bool sync_query_error_callback_ = false;
     std::atomic<std::uint32_t> slow_query_ms_{0};
+    std::atomic<std::uint32_t> sync_query_timeout_ms_{0};
 };
 
 } // namespace mysqlplus

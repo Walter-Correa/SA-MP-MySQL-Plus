@@ -1,6 +1,6 @@
 # API Reference
 
-Reference for every native, callback and constant of [`a_mysql.inc`](../a_mysql.inc) (`MYSQL_PLUS_VERSION_STRING = "1.1.0"`). It has the whole R41-4 API and more: [Migrating from R41-4](migrating-from-r41-4.md) lists the differences and the [natives that R41-4 does not have](migrating-from-r41-4.md#6-new-natives).
+Reference for every native, callback and constant of [`a_mysql.inc`](../a_mysql.inc) (`MYSQL_PLUS_VERSION_STRING = "1.2.0"`). It has the whole R41-4 API and more: [Migrating from R41-4](migrating-from-r41-4.md) lists the differences and the [natives that R41-4 does not have](migrating-from-r41-4.md#6-new-natives).
 
 Every native logs its errors to `logs/plugins/mysql.log` when the log level includes `ERROR` (see [`mysql_log`](#mysql_log)); the script file and line that called it are added when the script was compiled with `-d3` (see [Getting Started](getting-started.md#7-logs)). A native called with fewer parameters than it needs logs `insufficient parameters (expected at least N, got M)` and returns its failure value.
 
@@ -40,6 +40,7 @@ Each entry below has the signature, the parameters, the return value, the errors
 | [`mysql_tquery_file`](#mysql_tquery_file) | Runs the statements of a `.sql` file in the background. |
 | [`mysql_query_file`](#mysql_query_file) | Runs the statements of a `.sql` file and waits. |
 | [`mysql_stmt_create`](#mysql_stmt_create) | Creates a statement with `?` parameters. |
+| [`mysql_stmt_create_file`](#mysql_stmt_create_file) | Creates a statement from a `.sql` file. |
 | [`mysql_stmt_destroy`](#mysql_stmt_destroy) | Destroys a statement. |
 | [`mysql_stmt_bind`](#mysql_stmt_bind) | Gives the values of the parameters. |
 | [`mysql_stmt_tquery`](#mysql_stmt_tquery) | Runs a statement in the background, in order. |
@@ -66,6 +67,7 @@ Each entry below has the signature, the parameters, the return value, the errors
 | [`cache_get_float`](#cache_get_float) | Returns a value as a float. |
 | [`cache_get_bool`](#cache_get_bool) | Returns a value as a boolean. |
 | [`cache_get_string`](#cache_get_string) | Reads a value as text, with a default for NULL. |
+| [`cache_get_string_length`](#cache_get_string_length) | Length of the text of a value. |
 | [`cache_is_null`](#cache_is_null) | Returns whether a value is NULL. |
 | [`cache_get_value_index`](#cache_get_value_index) | Value as text, column by index. |
 | [`cache_get_value_index_int`](#cache_get_value_index_int) | Value as an integer, column by index. |
@@ -95,16 +97,18 @@ Each entry below has the signature, the parameters, the return value, the errors
 | [`orm_addvar_float`](#orm_addvar_float) | Links a float variable to a column. |
 | [`orm_addvar_string`](#orm_addvar_string) | Links a string variable to a column. |
 | [`orm_setkey`](#orm_setkey) | Chooses the column of the `WHERE` clause. |
+| [`orm_setnull`](#orm_setnull) | Chooses the value that stands for NULL in a column. |
 | [`orm_delvar`](#orm_delvar) | Removes a linked variable. |
-| [`orm_clear_vars`](#orm_clear_vars) | Sets every linked variable to `0`. |
+| [`orm_clear_vars`](#orm_clear_vars) | Resets every linked variable. |
 | [`orm_select`](#orm_select) / [`orm_load`](#orm_load) | Reads a row into the variables. |
 | [`orm_update`](#orm_update) | Writes the variables to their row. |
+| [`orm_update_columns`](#orm_update_columns) | Writes only some of the variables to their row. |
 | [`orm_insert`](#orm_insert) | Inserts the variables as a new row. |
 | [`orm_delete`](#orm_delete) | Deletes the row of the key. |
 | [`orm_save`](#orm_save) | Inserts or updates, depending on the key. |
 | [`orm_errno`](#orm_errno) | Result of the last ORM read. |
 | [`orm_apply_cache`](#orm_apply_cache) | Copies a row of the active cache into the variables. |
-| [`OnQueryError`](#onqueryerror) | Callback for failed background queries. |
+| [`OnQueryError`](#onqueryerror) | Callback for failed queries. |
 | [`OnMySQLConnectionChange`](#onmysqlconnectionchange) | Callback for a database that went away or came back. |
 
 ---
@@ -113,12 +117,12 @@ Each entry below has the signature, the parameters, the return value, the errors
 
 | Name | Values |
 | :--- | :--- |
-| Version | `MYSQL_PLUS_VERSION_MAJOR` `1`, `MYSQL_PLUS_VERSION_MINOR` `1`, `MYSQL_PLUS_VERSION_PATCH` `0`, `MYSQL_PLUS_VERSION_STRING` `"1.1.0"` |
+| Version | `MYSQL_PLUS_VERSION_MAJOR` `1`, `MYSQL_PLUS_VERSION_MINOR` `2`, `MYSQL_PLUS_VERSION_PATCH` `0`, `MYSQL_PLUS_VERSION_STRING` `"1.2.0"` |
 | Handles | `MYSQL_DEFAULT_HANDLE` = `MySQL:1`, `MYSQL_INVALID_HANDLE` = `MySQL:0`, `MYSQL_INVALID_CACHE` = `Cache:0`, `MYSQL_ACTIVE_CACHE` = `Cache:-1`, `MYSQL_INVALID_ORM` = `ORM:0`, `MYSQL_INVALID_STMT` = `MySQLStmt:0`, `MYSQL_INVALID_TRANSACTION` = `MySQLTransaction:0` |
 | Error codes | `ER_DBACCESS_DENIED_ERROR` `1044`, `ER_ACCESS_DENIED_ERROR` `1045`, `ER_UNKNOWN_TABLE` `1109`, `ER_SYNTAX_ERROR` `1149`, `CR_SERVER_GONE_ERROR` `2006`, `CR_SERVER_LOST` `2013`, `CR_COMMAND_OUT_OF_SYNC` `2014`, `CR_SERVER_LOST_EXTENDED` `2055` |
 | `E_LOGLEVEL` | `NONE` `0`, `DEBUG` `1`, `INFO` `2`, `WARNING` `4`, `ERROR` `8`, `ALL` `15` |
 | `E_ORM_ERROR` | `ERROR_INVALID` `0`, `ERROR_OK` `1`, `ERROR_NO_DATA` `2` |
-| `E_MYSQL_GLOBAL_OPTION` | `DUPLICATE_CONNECTIONS`, `DUPLICATE_CONNECTION_WARNING`, `SLOW_QUERY_MS` |
+| `E_MYSQL_GLOBAL_OPTION` | `DUPLICATE_CONNECTIONS`, `DUPLICATE_CONNECTION_WARNING`, `SLOW_QUERY_MS`, `SYNC_QUERY_TIMEOUT_MS`, `SYNC_QUERY_ERROR_CALLBACK` |
 | `E_MYSQL_OPTION` | `AUTO_RECONNECT`, `MULTI_STATEMENTS`, `POOL_SIZE`, `SERVER_PORT`, `SSL_ENABLE`, `SSL_KEY_FILE`, `SSL_CERT_FILE`, `SSL_CA_FILE`, `SSL_CA_PATH`, `SSL_CIPHER` |
 | `E_MYSQL_STATISTIC` | `MYSQL_STAT_QUERIES`, `MYSQL_STAT_ERRORS`, `MYSQL_STAT_AVERAGE_US`, `MYSQL_STAT_MAX_US`, `MYSQL_STAT_RECONNECTS`, `MYSQL_STAT_SERVER_WAIT_MS` |
 | `E_MYSQL_EXECTIME_UNIT` | `MILLISECONDS`, `MICROSECONDS` |
@@ -219,12 +223,14 @@ native mysql_global_options(E_MYSQL_GLOBAL_OPTION:type, value);
 ```
 | Parameter | Description |
 | :--- | :--- |
-| `type` | `DUPLICATE_CONNECTIONS`, `DUPLICATE_CONNECTION_WARNING` or `SLOW_QUERY_MS`. |
-| `value` | `true` or `false`; a time in milliseconds for `SLOW_QUERY_MS`. |
+| `type` | `DUPLICATE_CONNECTIONS`, `DUPLICATE_CONNECTION_WARNING`, `SLOW_QUERY_MS`, `SYNC_QUERY_TIMEOUT_MS` or `SYNC_QUERY_ERROR_CALLBACK`. |
+| `value` | `true` or `false`; a time in milliseconds for `SLOW_QUERY_MS` and `SYNC_QUERY_TIMEOUT_MS`. |
 
 * **Returns:** `1` on success, `0` for an unknown option (ERROR `unknown option type '<n>'`).
 * **Options:** `DUPLICATE_CONNECTIONS` (default `false`): when `false`, `mysql_connect` with the host, user, database and port of an open handle returns that handle instead of opening a new one. `DUPLICATE_CONNECTION_WARNING` (default `true`): logs the WARNING `duplicate connection detected: handle id <id> already exists with host = '...', username = '...' and database = '...'` when that happens.
 * **`SLOW_QUERY_MS`** (default `0`, off; not in R41-4): a query that takes this many milliseconds or more logs the WARNING `slow query: <time> ms (limit <limit> ms): "<query>"` with the script file and line that sent it (compile the script with `-d3`). ` with the server waiting` follows the time when the query was synchronous, that is, when the players felt it. It applies to every query: `mysql_tquery`, `mysql_pquery`, `mysql_query`, statements, transactions, ORM and SQL files. The time goes from the start of the query to its last row, with the reconnect before it when there was one; the time waiting in the queue is not included.
+* **`SYNC_QUERY_TIMEOUT_MS`** (default `0`, no limit; not in R41-4): the longest time that the server thread waits for a synchronous call: `mysql_query`, `mysql_stmt_query`, each statement of `mysql_query_file`, `mysql_set_charset` and `mysql_stat`. After that time the call fails with error `2013` (`no answer from the database in <ms> ms (SYNC_QUERY_TIMEOUT_MS); ...`) and the connection is closed; with `AUTO_RECONNECT` (the default), the next synchronous query opens it again. The database may still finish the query, so check before you send a change again. A reconnect or ping that the call needs first has its own limit, this time but not less than 1 nor more than 5 seconds, so after an outage one call can take longer. Background queries (`mysql_tquery`, `mysql_pquery`...) are not limited.
+* **`SYNC_QUERY_ERROR_CALLBACK`** (default `false`; not in R41-4): when `true`, a synchronous query that fails calls [`OnQueryError`](#onqueryerror) too.
 * **See also:** [`mysql_connect`](#mysql_connect), [`mysql_close`](#mysql_close).
 ```pawn
 mysql_global_options(DUPLICATE_CONNECTIONS, true);
@@ -232,6 +238,7 @@ new MySQL:game = mysql_connect("127.0.0.1", "samp", "secret", "samp_db");
 new MySQL:logs = mysql_connect("127.0.0.1", "samp", "secret", "samp_db"); // a second, separate handle
 
 mysql_global_options(SLOW_QUERY_MS, 200); // log every query that takes 200 ms or more
+mysql_global_options(SYNC_QUERY_TIMEOUT_MS, 3000); // mysql_query waits at most 3 seconds for the answer
 ```
 
 ### `mysql_connect`
@@ -477,9 +484,9 @@ native Cache:mysql_query(MySQL:handle, const query[], bool:use_cache = true);
 | `use_cache` | `true` to get the result as a cache. Default: `true`. |
 
 * **Returns:** with `use_cache = true`, a cache id that is already active; delete it with `cache_delete` when done. With `use_cache = false`, `0` (also on success, as in R41-4).
-* **On error:** logs ERROR `error #<code> while executing query "<query>": <message>` and returns `0`; with `use_cache = true` there is no active cache after it. `OnQueryError` is not called; read `mysql_errno`. With `MULTI_STATEMENTS`, an error after the first statement returns the cache with the results that arrived.
-* **Behavior:** the server thread waits for the answer. Avoid it in gameplay code.
-* **See also:** [`mysql_tquery`](#mysql_tquery), [`cache_delete`](#cache_delete), [`mysql_errno`](#mysql_errno).
+* **On error:** logs ERROR `error #<code> while executing query "<query>": <message>` and returns `0`; with `use_cache = true` there is no active cache after it. `OnQueryError` is called only with the global option `SYNC_QUERY_ERROR_CALLBACK`; read `mysql_errno`. With `MULTI_STATEMENTS`, an error after the first statement returns the cache with the results that arrived.
+* **Behavior:** the server thread waits for the answer. Avoid it in gameplay code. The global option `SYNC_QUERY_TIMEOUT_MS` limits the wait.
+* **See also:** [`mysql_global_options`](#mysql_global_options), [`mysql_tquery`](#mysql_tquery), [`cache_delete`](#cache_delete), [`mysql_errno`](#mysql_errno).
 ```pawn
 new Cache:c = mysql_query(g_Db, "SELECT COUNT(*) FROM players");
 new total;
@@ -551,7 +558,7 @@ native MySQLStmt:mysql_stmt_create(MySQL:handle, const query[]);
 
 * **Returns:** the statement id; `MYSQL_INVALID_STMT` on error (`invalid connection handle '<id>'`, `empty query`).
 * **Behavior:** quotes are read with the `sql_mode` that the handle has at that moment: with `NO_BACKSLASH_ESCAPES`, a `\` inside quotes is a normal character.
-* **See also:** [`mysql_stmt_bind`](#mysql_stmt_bind), [`mysql_stmt_destroy`](#mysql_stmt_destroy).
+* **See also:** [`mysql_stmt_create_file`](#mysql_stmt_create_file), [`mysql_stmt_bind`](#mysql_stmt_bind), [`mysql_stmt_destroy`](#mysql_stmt_destroy).
 ```pawn
 new MySQLStmt:g_SaveStmt = MYSQL_INVALID_STMT;
 
@@ -559,6 +566,32 @@ CreateStatements()
 {
     g_SaveStmt = mysql_stmt_create(g_Db, "UPDATE players SET money = ?, pos_x = ?, name = ? WHERE id = ?");
 }
+```
+
+### `mysql_stmt_create_file`
+```pawn
+native MySQLStmt:mysql_stmt_create_file(MySQL:handle, const file_path[]);
+```
+| Parameter | Description |
+| :--- | :--- |
+| `handle` | Handle that runs the statement read from the file. |
+| `file_path` | Path inside `scriptfiles/` of a file with one query, such as `"sql/find_players.sql"`. |
+
+* **Returns:** the statement id; `MYSQL_INVALID_STMT` for an invalid handle, a path with `..` (`invalid file path '<path>'`), a file that cannot be opened (`can't open file 'scriptfiles/<path>'`) or a file that does not have exactly one query (`the file 'scriptfiles/<path>' has <n> queries, but a statement is one query`).
+* **Behavior:** the same as `mysql_stmt_create` with the text of the file. Comments are left out, so a `?` in a comment is not a parameter; the `;` at the end is optional. The file is read once: create the statement when the gamemode starts and use it as many times as you want.
+* **See also:** [`mysql_stmt_create`](#mysql_stmt_create), [`mysql_query_file`](#mysql_query_file).
+```sql
+-- scriptfiles/sql/find_players.sql: lowest score, number of rows
+SELECT id, name, score
+FROM players
+WHERE score >= ?
+ORDER BY score DESC
+LIMIT ?;
+```
+```pawn
+new MySQLStmt:stmt = mysql_stmt_create_file(g_Db, "sql/find_players.sql");
+mysql_stmt_bind(stmt, "dd", 50, 10);
+mysql_stmt_tquery(stmt, "OnPlayersFound");
 ```
 
 ### `mysql_stmt_destroy`
@@ -913,6 +946,8 @@ printf("database: %s", st);
 
 A cache is the result of a query. Inside a `mysql_tquery`/`mysql_pquery` callback the result is the **active cache** and is deleted after the callback. `mysql_query` and `cache_save` give a **saved cache**, which lives until `cache_delete`.
 
+When 1000 caches are saved at the same time, and again at each doubling, the plugin logs the WARNING `<n> caches are saved at the same time and use memory until cache_delete; <n> of the last <n> were created by the same script line`, with that script line (compile the script with `-d3`): a `cache_delete` is probably missing there.
+
 Errors shared by the cache natives (ERROR log): `no active cache`, `active cache has no results` (the active cache holds no result), `invalid row ('<r>') or field ('<c>') index`, `invalid row index '<r>' (number of rows: '<n>')`, `field '<name>' not found`, `empty field name`.
 
 Rows, columns and results are counted from `0`.
@@ -1118,10 +1153,29 @@ native cache_get_string(row_idx, const column_name[], destination[], max_len = s
 
 * **Returns:** `1` when the column has a value, `0` when the default was written.
 * **NULL:** writes `default_value`, not the text `NULL` that `cache_get_value_name` writes.
-* **See also:** [`cache_get_value_name`](#cache_get_value_name).
+* **See also:** [`cache_get_string_length`](#cache_get_string_length), [`cache_get_value_name`](#cache_get_value_name).
 ```pawn
 new clan[32];
 cache_get_string(0, "clan", clan, sizeof(clan), "no clan");
+```
+
+### `cache_get_string_length`
+```pawn
+native cache_get_string_length(row_idx, const column_name[], Cache:cache_id = MYSQL_ACTIVE_CACHE);
+```
+| Parameter | Description |
+| :--- | :--- |
+| `row_idx` | Row of the text to measure, from `0`. |
+| `column_name` | Column of the text to measure, by name. |
+| `cache_id` | Saved cache with the text. Default: the active cache. |
+
+* **Returns:** how many cells the text takes without the end of the string; `0` for an empty text, for NULL and after an error. An array needs one cell more than this number.
+* **Accents:** with `utf8mb4`, a letter with an accent counts as `2` or more. With `latin1` or `cp1251`, every character counts as `1`.
+* **See also:** [`cache_get_string`](#cache_get_string).
+```pawn
+new text[256];
+if (cache_get_string_length(0, "rules") >= sizeof(text)) print("the rules do not fit in the array");
+else cache_get_string(0, "rules", text);
 ```
 
 ### `cache_is_null`
@@ -1644,6 +1698,30 @@ native orm_setkey(ORM:id, const columnname[]);
 orm_setkey(o, "id");
 ```
 
+### `orm_setnull`
+```pawn
+native orm_setnull(ORM:id, const columnname[], {_, Float}:null_value = 0);
+```
+| Parameter | Description |
+| :--- | :--- |
+| `id` | ORM instance passed to `orm_setnull`. |
+| `columnname` | Column of a registered variable. |
+| `null_value` | Value of the variable that stands for NULL. Default: `0`. Not used for strings: there, the empty text is NULL. |
+
+* **Returns:** `1` on success, or `0` with ERROR `orm error: variable not found`, `orm error: the key variable can't be NULL` or `invalid orm id '<id>'`.
+* **Writing:** `orm_insert`, `orm_update`, `orm_update_columns` and `orm_save` send `NULL` when the variable has `null_value`.
+* **Reading:** `orm_select`, `orm_load` and `orm_apply_cache` write `null_value` into the variable when the column is NULL.
+* **Clearing:** `orm_clear_vars` writes `null_value` instead of `0`.
+* **Choose a value that is never real data:** with `null_value` `0`, a real `0` is saved as NULL too. For a float variable, write it with a decimal point, such as `-1.0`.
+* Without `orm_setnull` the ORM never writes NULL, as in R41-4. Call it once, after `orm_addvar_*`; `orm_delvar` forgets it. A column that becomes the key with `orm_setkey` does not use it.
+* **See also:** [`orm_addvar_int`](#orm_addvar_int), [`orm_select`](#orm_select).
+```pawn
+orm_addvar_int(o, gPlayer[playerid][pFaction], "faction_id"); // FOREIGN KEY, NULL without a faction
+orm_setnull(o, "faction_id", -1);
+gPlayer[playerid][pFaction] = -1;
+orm_save(o); // faction_id = NULL
+```
+
 ### `orm_delvar`
 ```pawn
 native orm_delvar(ORM:id, const columnname[]);
@@ -1668,8 +1746,8 @@ native orm_clear_vars(ORM:id);
 | `id` | ORM instance passed to `orm_clear_vars`. |
 
 * **Returns:** `1` when the variables were cleared, or `0` with ERROR `invalid orm id '<id>'`.
-* **Behavior:** sets every registered variable and the key to `0` (strings become empty). The variables stay registered.
-* **See also:** [`orm_delvar`](#orm_delvar).
+* **Behavior:** sets every registered variable and the key to `0` (strings become empty); a variable with `orm_setnull` gets its `null_value`. The variables stay registered.
+* **See also:** [`orm_delvar`](#orm_delvar), [`orm_setnull`](#orm_setnull).
 ```pawn
 orm_clear_vars(gPlayer[playerid][pOrm]); // ready for the next player in this slot
 ```
@@ -1685,7 +1763,7 @@ native orm_select(ORM:id, const callback[] = "", const format[] = "", {ORM, Floa
 
 * **Returns:** `1` when queued, `0` otherwise.
 * **Errors (ERROR log, `0`):** `invalid orm id '<id>'`, `orm error: no registered variables` (select, update and insert need at least one variable besides the key), `orm error: no key variable set`, `handle id '<id>' passed to orm instance is invalid`, `callback error: <reason>`, `calling AMX is not a loaded script`, `failed to queue query`.
-* `orm_select` writes the first row into the variables before the callback. With no row, the variables are unchanged and `orm_errno` is `ERROR_NO_DATA` inside the callback. A NULL field leaves an integer or float variable unchanged and writes the text `NULL` to a string variable.
+* `orm_select` writes the first row into the variables before the callback. With no row, the variables are unchanged and `orm_errno` is `ERROR_NO_DATA` inside the callback. A NULL field leaves an integer or float variable unchanged and writes the text `NULL` to a string variable; [`orm_setnull`](#orm_setnull) changes that for a column.
 * A SQL error calls `OnQueryError` with the ORM callback name; the ORM callback is not called and `orm_errno` is not changed.
 * **See also:** [`orm_load`](#orm_load), [`orm_errno`](#orm_errno).
 ```pawn
@@ -1724,10 +1802,28 @@ native orm_update(ORM:id, const callback[] = "", const format[] = "", {ORM, Floa
 | `callback`, `format`, `...` | Optional callback, called after `orm_update`. |
 
 * **Returns:** `1` when the `orm_update` query is queued, `0` otherwise; errors as `orm_select`.
-* **See also:** [`orm_save`](#orm_save), [`orm_insert`](#orm_insert).
+* **See also:** [`orm_update_columns`](#orm_update_columns), [`orm_save`](#orm_save), [`orm_insert`](#orm_insert).
 ```pawn
 gPlayer[playerid][pHealth] = 50.0;
 orm_update(gPlayer[playerid][pOrm]); // UPDATE players SET ... WHERE id = ...
+```
+
+### `orm_update_columns`
+```pawn
+native orm_update_columns(ORM:id, const columns[], const callback[] = "", const format[] = "", {ORM, Float, _}:...);
+```
+| Parameter | Description |
+| :--- | :--- |
+| `id` | ORM instance for `orm_update_columns`, with a key and at least one other variable. |
+| `columns` | Columns to write, separated by commas. Spaces around a name are ignored. |
+| `callback`, `format`, `...` | Optional callback, called after `orm_update_columns`. |
+
+* **Returns:** `1` when the `orm_update_columns` query is queued, `0` otherwise. Errors as `orm_select`, plus `empty column name in '<list>'`, `orm error: no variable is linked to the column '<name>'` and `orm error: the key variable '<name>' can't be updated`.
+* **Behavior:** the same as `orm_update`, but the other columns of the row keep what is in the database. Use it for a value that changes often, or when another script writes to the other columns. Names must be written as in `orm_addvar_*`.
+* **See also:** [`orm_update`](#orm_update).
+```pawn
+gPlayer[playerid][pMoney] += 500;
+orm_update_columns(gPlayer[playerid][pOrm], "money"); // UPDATE players SET money = ... WHERE id = ...
 ```
 
 ### `orm_insert`
@@ -1889,7 +1985,7 @@ forward OnQueryError(errorid, const error[], const callback[], const query[], My
 | `handle` | Handle that ran the query. |
 
 * Called in the script that sent a background query that failed: `mysql_tquery`, `mysql_pquery`, `mysql_tquery_file`, `mysql_stmt_tquery`, `mysql_stmt_pquery`, `mysql_transaction_commit` or ORM. `callback` is the callback name given to the native (empty when none).
-* Not called for `mysql_query`, `mysql_stmt_query` and `mysql_query_file`.
+* For `mysql_query`, `mysql_stmt_query` and `mysql_query_file` it is called only after `mysql_global_options(SYNC_QUERY_ERROR_CALLBACK, true)`: in the script that ran the query, before the native returns, with an empty `callback`. After it, the script has the same active cache and `mysql_errno` as without it.
 * A query sent from inside `OnQueryError` that fails again calls `OnQueryError` again. The fifth failure in such a chain does not call it; the chain stops with `OnQueryError recursion limit (5) reached; stopping error callback chain.`
 * **See also:** [`mysql_errno`](#mysql_errno), [Troubleshooting](troubleshooting.md).
 ```pawn

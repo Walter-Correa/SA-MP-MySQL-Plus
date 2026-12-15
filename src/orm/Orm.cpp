@@ -64,10 +64,52 @@ bool OrmVariable::GetFirstCell(cell& out_val) const {
     return true;
 }
 
-void OrmVariable::ClearFirstCell() const {
+void OrmVariable::ClearFirstCell(bool is_key) const {
     if (cell* ptr = ResolveAddr()) {
-        *ptr = 0;
+        *ptr = is_key ? 0 : null_value_;
     }
+}
+
+void OrmVariable::SetNullValue(cell null_value) {
+    nullable_ = true;
+    null_value_ = (type_ == OrmVariableType::String) ? 0 : null_value;
+}
+
+bool OrmVariable::HoldsNull() const {
+    cell value = 0;
+    if (!nullable_ || !GetFirstCell(value)) {
+        return false;
+    }
+    if (value == null_value_) {
+        return true;
+    }
+    if (type_ != OrmVariableType::Float) {
+        return false;
+    }
+    float current = 0.0f;
+    float null_float = 0.0f;
+    std::memcpy(&current, &value, sizeof(float));
+    std::memcpy(&null_float, &null_value_, sizeof(float));
+    return current == null_float; // 0.0 and -0.0
+}
+
+bool OrmVariable::AppendLiteral(
+    const std::shared_ptr<db::Handle>& handle,
+    std::string& sql,
+    std::uint32_t orm_id,
+    std::string_view table_name) const {
+    if (HoldsNull()) {
+        sql.append("NULL");
+        return true;
+    }
+    std::string value;
+    if (!GetValueAsString(handle, value, orm_id, table_name)) {
+        return false;
+    }
+    sql.push_back('\'');
+    sql.append(value);
+    sql.push_back('\'');
+    return true;
 }
 
 bool OrmVariable::GetValueAsString(
@@ -120,13 +162,18 @@ bool OrmVariable::GetValueAsString(
 void OrmVariable::SetValue(
     const char* value,
     std::uint32_t orm_id,
-    std::string_view table_name) const {
+    std::string_view table_name,
+    bool is_key) const {
     cell* ptr = ResolveAddr();
     if (!ptr) {
         Logger::Instance().Log(
             LogLevel::Warning,
             "variable linked with column '" + name_ + "' has invalid address or belongs to unloaded script" +
                 FormatOrmContext(orm_id, table_name));
+        return;
+    }
+    if (!value && nullable_ && !is_key) {
+        *ptr = null_value_;
         return;
     }
 
@@ -293,7 +340,7 @@ void OrmInstance::ClearAllVariables() {
     for (const auto& v : variables_) {
         v.ClearFirstCell();
     }
-    key_variable_.ClearFirstCell();
+    key_variable_.ClearFirstCell(true); // 0 makes orm_save insert
 }
 
 bool OrmInstance::SetKeyVariable(std::string_view name, std::string& out_err) {
@@ -318,6 +365,22 @@ bool OrmInstance::SetKeyVariable(std::string_view name, std::string& out_err) {
     return true;
 }
 
+bool OrmInstance::SetNullValue(std::string_view name, cell null_value, std::string& out_err) {
+    out_err.clear();
+    if (key_variable_.IsValid() && key_variable_.Name() == name) {
+        out_err = "the key variable can't be NULL";
+        return false;
+    }
+    const auto it = std::find_if(variables_.begin(), variables_.end(),
+        [name](const OrmVariable& v) { return v.Name() == name; });
+    if (it == variables_.end()) {
+        out_err = "variable not found";
+        return false;
+    }
+    it->SetNullValue(null_value);
+    return true;
+}
+
 OrmQueryType OrmInstance::DetermineSaveQueryType() const {
     cell key_cell = 0;
     if (key_variable_.IsValid() && key_variable_.GetFirstCell(key_cell) && key_cell != 0) {
@@ -331,7 +394,8 @@ bool OrmInstance::GenerateQuery(
     const std::shared_ptr<db::Handle>& handle,
     std::string& out_sql,
     std::vector<std::uint64_t>& out_bound_var_ids,
-    std::string& out_err) const {
+    std::string& out_err,
+    const std::vector<std::string>* update_columns) const {
 
     out_sql.clear();
     out_bound_var_ids.clear();
@@ -374,32 +438,48 @@ bool OrmInstance::GenerateQuery(
             return true;
         }
         case OrmQueryType::Update: {
+            if (update_columns) {
+                for (const std::string& name : *update_columns) {
+                    if (key_variable_.Name() == name) {
+                        out_err = "the key variable '" + name + "' can't be updated";
+                        return false;
+                    }
+                    if (!HasVariableName(name)) {
+                        out_err = "no variable is linked to the column '" + name + "'";
+                        return false;
+                    }
+                }
+            }
             out_sql.reserve(64 + table_.size() + variables_.size() * 24);
             out_sql.append("UPDATE `");
             out_sql.append(table_);
-            out_sql.append("` SET `");
-            std::string val;
-            for (std::size_t i = 0; i < variables_.size(); ++i) {
-                if (i > 0) {
-                    out_sql.append("',`");
+            out_sql.append("` SET ");
+            bool first = true;
+            for (const auto& v : variables_) {
+                if (update_columns &&
+                    std::find(update_columns->begin(), update_columns->end(), v.Name()) == update_columns->end()) {
+                    continue;
                 }
-                val.clear();
-                if (!variables_[i].GetValueAsString(handle, val, id_, table_)) {
+                if (!first) {
+                    out_sql.push_back(',');
+                }
+                first = false;
+                out_sql.push_back('`');
+                out_sql.append(v.Name());
+                out_sql.append("`=");
+                if (!v.AppendLiteral(handle, out_sql, id_, table_)) {
                     out_sql.clear();
                     out_err = "can't represent variable value as string";
                     return false;
                 }
-                out_sql.append(variables_[i].Name());
-                out_sql.append("`='");
-                out_sql.append(val);
             }
-            val.clear();
+            std::string val;
             if (!key_variable_.GetValueAsString(handle, val, id_, table_)) {
                 out_sql.clear();
                 out_err = "can't represent variable value as string";
                 return false;
             }
-            out_sql.append("' WHERE `");
+            out_sql.append(" WHERE `");
             out_sql.append(key_variable_.Name());
             out_sql.append("`='");
             out_sql.append(val);
@@ -412,21 +492,18 @@ bool OrmInstance::GenerateQuery(
             out_sql.append(table_);
             out_sql.append("` (");
             AppendVariableColumnList(out_sql);
-            out_sql.append(") VALUES ('");
-            std::string val;
+            out_sql.append(") VALUES (");
             for (std::size_t i = 0; i < variables_.size(); ++i) {
                 if (i > 0) {
-                    out_sql.append("','");
+                    out_sql.push_back(',');
                 }
-                val.clear();
-                if (!variables_[i].GetValueAsString(handle, val, id_, table_)) {
+                if (!variables_[i].AppendLiteral(handle, out_sql, id_, table_)) {
                     out_sql.clear();
                     out_err = "can't represent variable value as string";
                     return false;
                 }
-                out_sql.append(val);
             }
-            out_sql.append("')");
+            out_sql.push_back(')');
             return true;
         }
         case OrmQueryType::Delete: {
@@ -490,7 +567,7 @@ bool OrmInstance::ApplyCacheResult(const db::Result* result, std::uint32_t row_i
         const char* data = nullptr;
         bool found = false;
         if (result->GetValueByName(row_idx, var.Name(), data, found)) {
-            var.SetValue(data, id_, table_);
+            var.SetValue(data, id_, table_, &var == &key_variable_);
         } else {
             Logger::Instance().Log(
                 LogLevel::Warning,

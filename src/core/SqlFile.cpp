@@ -84,7 +84,7 @@ bool MatchDelimiterCommand(std::string_view sql, std::size_t pos, std::size_t& c
 
 } // namespace
 
-std::vector<std::string> SplitSqlStatements(std::string_view sql) {
+std::vector<std::string> SplitSqlStatements(std::string_view sql, bool backslash_escapes) {
     if (sql.size() >= 3 &&
         static_cast<unsigned char>(sql[0]) == 0xEF &&
         static_cast<unsigned char>(sql[1]) == 0xBB &&
@@ -183,7 +183,7 @@ std::vector<std::string> SplitSqlStatements(std::string_view sql) {
             }
             case LexState::SingleQuote: {
                 cur.push_back(c);
-                if (c == '\\' && i + 1 < n) {
+                if (c == '\\' && backslash_escapes && i + 1 < n) {
                     cur.push_back(sql[++i]);
                 } else if (c == '\'') {
                     if (i + 1 < n && sql[i + 1] == '\'') {
@@ -196,7 +196,7 @@ std::vector<std::string> SplitSqlStatements(std::string_view sql) {
             }
             case LexState::DoubleQuote: {
                 cur.push_back(c);
-                if (c == '\\' && i + 1 < n) {
+                if (c == '\\' && backslash_escapes && i + 1 < n) {
                     cur.push_back(sql[++i]);
                 } else if (c == '"') {
                     if (i + 1 < n && sql[i + 1] == '"') {
@@ -253,7 +253,7 @@ std::vector<std::string> SplitSqlStatements(std::string_view sql) {
     return out;
 }
 
-bool SplitSqlFile(const std::string& path, std::vector<std::string>& out_statements) {
+bool SplitSqlFile(const std::string& path, std::vector<std::string>& out_statements, bool backslash_escapes) {
     out_statements.clear();
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) {
@@ -261,7 +261,7 @@ bool SplitSqlFile(const std::string& path, std::vector<std::string>& out_stateme
     }
     std::ostringstream ss;
     ss << file.rdbuf();
-    out_statements = SplitSqlStatements(ss.str());
+    out_statements = SplitSqlStatements(ss.str(), backslash_escapes);
     return true;
 }
 

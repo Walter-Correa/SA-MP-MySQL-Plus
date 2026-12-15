@@ -49,10 +49,15 @@
 | Transactions with automatic `ROLLBACK` | ❌ | ✅ `mysql_transaction_*`, repeated after a deadlock |
 | Know when the database goes down or comes back | ❌ | ✅ `OnMySQLConnectionChange`, `mysql_is_connected` |
 | Log of slow queries with the script line | ❌ | ✅ `SLOW_QUERY_MS` |
+| Time limit for `mysql_query` | ❌ Server frozen until the answer | ✅ `SYNC_QUERY_TIMEOUT_MS` |
+| `OnQueryError` for `mysql_query` | ❌ | ✅ Optional: `SYNC_QUERY_ERROR_CALLBACK` |
+| Warning of a transaction saved only in part | ❌ | ✅ In the log, with the query that failed |
+| Warning of caches that were never deleted | ❌ | ✅ In the log, with the script line |
 | Two databases on one host, different ports | ❌ Same handle | ✅ Two handles |
+| NULL in an ORM column | ❌ Never written, not noticed when read | ✅ `orm_setnull` |
 | ORM float that is NaN | ❌ Error `1366` | ✅ Saved as `0` with a WARNING |
-| Memory for a 100,000-row result | 5154 KB | ✅ 4112 KB |
-| 100,000 `mysql_tquery` in a row | 4900 ms | ✅ 4430 ms |
+| Memory for a 100,000-row result | 5596 KB | ✅ 4460 KB |
+| 100,000 `mysql_tquery` in a row | 5438 ms | ✅ 4854 ms |
 | 3 hours of faults: database restarts, killed connections, `gmx` | ❌ Server crashed at a `gmx` | ✅ Ran the full 3 hours |
 | License | BSD 3-Clause | MPL-2.0 |
 
@@ -138,7 +143,7 @@ All keys and rules are in [Getting Started](docs/getting-started.md#6-the-mysqli
 The server console shows this line when the plugin loads:
 
 ```text
- >> plugin.mysql: SA-MP-MySQL-Plus v1.1.0 successfully loaded.
+ >> plugin.mysql: SA-MP-MySQL-Plus v1.2.0 successfully loaded.
 ```
 
 ### Basic Pawn Example
@@ -211,20 +216,20 @@ public OnQueryError(errorid, const error[], const callback[], const query[], MyS
 
 ---
 
-## Complete API Reference (Summary) — 80 Natives & 2 Callbacks
+## Complete API Reference (Summary) — 84 Natives & 2 Callbacks
 
 Signatures, return values, errors and examples are in **[docs/api-reference.md](docs/api-reference.md)** and [`a_mysql.inc`](a_mysql.inc):
 
-* **Connections & Options:** `mysql_connect`, `mysql_connect_file`, `mysql_close`, `mysql_global_options` (`DUPLICATE_CONNECTIONS`, `DUPLICATE_CONNECTION_WARNING`, `SLOW_QUERY_MS`), `mysql_init_options`, `mysql_set_option` (`AUTO_RECONNECT`, `MULTI_STATEMENTS`, `POOL_SIZE`, `SERVER_PORT`, `SSL_ENABLE`, `SSL_KEY_FILE`, `SSL_CERT_FILE`, `SSL_CA_FILE`, `SSL_CA_PATH`, `SSL_CIPHER`), `mysql_destroy_options`, `mysql_log`.
+* **Connections & Options:** `mysql_connect`, `mysql_connect_file`, `mysql_close`, `mysql_global_options` (`DUPLICATE_CONNECTIONS`, `DUPLICATE_CONNECTION_WARNING`, `SLOW_QUERY_MS`, `SYNC_QUERY_TIMEOUT_MS`, `SYNC_QUERY_ERROR_CALLBACK`), `mysql_init_options`, `mysql_set_option` (`AUTO_RECONNECT`, `MULTI_STATEMENTS`, `POOL_SIZE`, `SERVER_PORT`, `SSL_ENABLE`, `SSL_KEY_FILE`, `SSL_CERT_FILE`, `SSL_CA_FILE`, `SSL_CA_PATH`, `SSL_CIPHER`), `mysql_destroy_options`, `mysql_log`.
 * **Connection State & Diagnostics:** `mysql_is_connected`, `mysql_unprocessed_queries`, `mysql_get_statistic`, `mysql_stat`, `mysql_errno`, `mysql_error`.
 * **Queries:** `mysql_tquery`, `mysql_pquery`, `mysql_query`, `mysql_tquery_file`, `mysql_query_file`.
-* **Statements with `?` Parameters:** `mysql_stmt_create`, `mysql_stmt_destroy`, `mysql_stmt_bind`, `mysql_stmt_tquery`, `mysql_stmt_pquery`, `mysql_stmt_query`.
+* **Statements with `?` Parameters:** `mysql_stmt_create`, `mysql_stmt_create_file`, `mysql_stmt_destroy`, `mysql_stmt_bind`, `mysql_stmt_tquery`, `mysql_stmt_pquery`, `mysql_stmt_query`.
 * **Transactions:** `mysql_transaction_create`, `mysql_transaction_add`, `mysql_transaction_add_stmt`, `mysql_transaction_commit`, `mysql_transaction_destroy`.
 * **Strings & Charset:** `mysql_format`, `mysql_escape_string`, `mysql_set_charset`, `mysql_get_charset`.
 * **Cache Rows & Fields:** `cache_get_rows`, `cache_get_row_count`, `cache_get_field_count`, `cache_get_result_count`, `cache_get_field_name`, `cache_get_field_type`, `cache_set_result` (plus the `cache_num_rows`, `cache_num_fields` and `cache_num_results` stocks).
-* **Cache Values:** `cache_get_int`, `cache_get_float`, `cache_get_bool`, `cache_get_string`, `cache_is_null`, `cache_get_value_index`, `cache_get_value_index_int`, `cache_get_value_index_float`, `cache_get_value_index_bool`, `cache_is_value_index_null`, `cache_get_value_name`, `cache_get_value_name_int`, `cache_get_value_name_float`, `cache_get_value_name_bool`, `cache_is_value_name_null` (the two `_bool` names are aliases of the `_int` natives; plus the `cache_get_value`, `cache_get_value_int`, `cache_get_value_float`, `cache_get_value_bool` and `cache_is_value_null` macros).
+* **Cache Values:** `cache_get_int`, `cache_get_float`, `cache_get_bool`, `cache_get_string`, `cache_get_string_length`, `cache_is_null`, `cache_get_value_index`, `cache_get_value_index_int`, `cache_get_value_index_float`, `cache_get_value_index_bool`, `cache_is_value_index_null`, `cache_get_value_name`, `cache_get_value_name_int`, `cache_get_value_name_float`, `cache_get_value_name_bool`, `cache_is_value_name_null` (the two `_bool` names are aliases of the `_int` natives; plus the `cache_get_value`, `cache_get_value_int`, `cache_get_value_float`, `cache_get_value_bool` and `cache_is_value_null` macros).
 * **Saved Caches & Query Info:** `cache_save`, `cache_delete`, `cache_set_active`, `cache_unset_active`, `cache_is_any_active`, `cache_is_valid`, `cache_affected_rows`, `cache_insert_id`, `cache_warning_count`, `cache_get_query_exec_time`, `cache_get_query_string`.
-* **ORM:** `orm_create`, `orm_destroy`, `orm_errno`, `orm_apply_cache`, `orm_select`, `orm_update`, `orm_insert`, `orm_delete`, `orm_load` (alias of `orm_select`), `orm_save`, `orm_addvar_int`, `orm_addvar_float`, `orm_addvar_string`, `orm_clear_vars`, `orm_delvar`, `orm_setkey`.
+* **ORM:** `orm_create`, `orm_destroy`, `orm_errno`, `orm_apply_cache`, `orm_select`, `orm_update`, `orm_update_columns`, `orm_insert`, `orm_delete`, `orm_load` (alias of `orm_select`), `orm_save`, `orm_addvar_int`, `orm_addvar_float`, `orm_addvar_string`, `orm_clear_vars`, `orm_delvar`, `orm_setkey`, `orm_setnull`.
 * **Callbacks:** `OnQueryError(errorid, const error[], const callback[], const query[], MySQL:handle)`, `OnMySQLConnectionChange(MySQL:handle, bool:connected)`.
 
 ---
@@ -257,6 +262,20 @@ docker run --rm -v "${PWD}:/workspace" -w /workspace \
 
 <details>
 <summary>Show the version history</summary>
+
+### 1.2.0 — 15/12/2026
+- Nothing changes for existing scripts: the new natives are optional, the two options are off by default and the two warnings only write to the log.
+  - **Time limit for synchronous queries:** `mysql_global_options(SYNC_QUERY_TIMEOUT_MS, 3000)` makes `mysql_query`, `mysql_stmt_query` and `mysql_query_file` fail with error `2013` instead of freezing the server while the database does not answer. The reconnect before the query gets the limit too.
+  - **`OnQueryError` for synchronous queries:** `mysql_global_options(SYNC_QUERY_ERROR_CALLBACK, true)` sends their errors to `OnQueryError` as well; the active cache and `mysql_errno` stay as the query left them.
+  - **Transactions saved only in part:** a `BEGIN` ... `COMMIT` written by the script that lost a query on the way (error, deadlock, lost connection) logs a WARNING with the first query that failed.
+  - **Forgotten caches:** 1000 caches saved at the same time log a WARNING with the script line that created most of them.
+  - **NULL in the ORM:** `orm_setnull` chooses the value of a variable that stands for NULL, when saving and when loading. Foreign keys and empty dates work with the ORM.
+  - **Saving some columns:** `orm_update_columns(orm, "money,score")` writes only those columns and leaves the rest of the row alone.
+  - **Statements from a file:** `mysql_stmt_create_file` reads a long query with `?` parameters from `scriptfiles/`.
+  - **Length of a text:** `cache_get_string_length` says whether a text fits in an array before it is read.
+- Fixed:
+  - `mysql_stat` returned `1` with the text of the error when the connection was lost during the call; now it returns `0` and sets `mysql_errno`.
+  - A TLS reconnect that got no answer in time was treated as a wrong certificate, so the plugin waited 30 seconds before the next try; now it tries again after 1 second.
 
 ### 1.1.0 — 13/12/2026
 - Optional natives next to the R41-4 API. Scripts, `.amx` files and `mysql.ini` from 1.0.0 and R41-4 work without changes:

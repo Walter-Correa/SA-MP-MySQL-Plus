@@ -67,7 +67,7 @@ The repository has a `pawn.json`. Add `Walter-Correa/SA-MP-MySQL-Plus` to the `d
 The server console prints:
 
 ```text
- >> plugin.mysql: SA-MP-MySQL-Plus v1.1.0 successfully loaded.
+ >> plugin.mysql: SA-MP-MySQL-Plus v1.2.0 successfully loaded.
 ```
 
 ---
@@ -168,6 +168,8 @@ Global options are set with `mysql_global_options`:
 | `DUPLICATE_CONNECTIONS` | `false` | When `false`, connecting again with the same host, user, database and port returns the existing handle. When `true`, a new handle is opened. |
 | `DUPLICATE_CONNECTION_WARNING` | `true` | Log a WARNING when a duplicate connection returns the existing handle. |
 | `SLOW_QUERY_MS` | `0` (off) | Log a WARNING for each query that takes this many milliseconds or more, with the script line that sent it (compile the script with `-d3`). Not in R41-4. |
+| `SYNC_QUERY_TIMEOUT_MS` | `0` (no limit) | Longest time in milliseconds that the server waits for a synchronous query (`mysql_query`...). After it the query fails with error `2013`. Not in R41-4. |
+| `SYNC_QUERY_ERROR_CALLBACK` | `false` | When `true`, a synchronous query that fails calls `OnQueryError` too. Not in R41-4. |
 
 ---
 

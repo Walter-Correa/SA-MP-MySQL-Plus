@@ -72,6 +72,8 @@ With `AUTO_RECONNECT` off, a lost connection stays lost and every query fails un
 
 A transaction sent with [`mysql_transaction_commit`](api-reference.md#5-transactions) never continues on a new connection: when the connection is lost before `COMMIT`, the database undoes everything and the plugin runs the whole transaction again, up to 3 times in total (except when it has a query that may save data by itself, such as `CALL`). A loss during `COMMIT` is reported and not repeated, because the data may already be saved.
 
+A transaction written by the script (`BEGIN`, the changes, `COMMIT` with `mysql_tquery`) has no such protection: a query that fails does not stop the others, and after a deadlock or a lost connection the database ends the transaction and saves each later query alone. The plugin follows the state that the database reports and logs the WARNING `transaction saved only in part: ...` with the first query that failed.
+
 ### Knowing when the database is down
 
 [`OnMySQLConnectionChange`](api-reference.md#onmysqlconnectionchange) is called when the database goes away and when it comes back, and [`mysql_is_connected`](api-reference.md#mysql_is_connected) reads the current state.
@@ -87,11 +89,14 @@ A transaction sent with [`mysql_transaction_commit`](api-reference.md#5-transact
 | Ping before a query | 5 s |
 | Retry delays while the database is down | 1, 2, 4, then 5 s |
 | Retry delay after a permanent error (see above) | 30 s |
+| Synchronous query (`mysql_query`, `mysql_stmt_query`, ...) | none, or `SYNC_QUERY_TIMEOUT_MS` |
 | Check of an idle `mysql_tquery` connection | every 5 s |
 | TCP keepalive on Windows | first probe after 60 s idle, then every 10 s |
 | TCP keepalive on Linux | `TCP_KEEPIDLE` 60 s, `TCP_KEEPINTVL` 10 s, `TCP_KEEPCNT` 6, `TCP_USER_TIMEOUT` 120 s |
 
 A query that was already sent has no read limit of its own, as in R41-4: if the database host stops answering in the middle of a query (no reply and no reset, for example a network cut), the wait ends when TCP keepalive declares the connection dead. For `mysql_tquery`/`mysql_pquery` this wait happens in a background thread; for `mysql_query` it happens in the server thread.
+
+[`SYNC_QUERY_TIMEOUT_MS`](api-reference.md#mysql_global_options) limits that wait in the server thread: with `mysql_global_options(SYNC_QUERY_TIMEOUT_MS, 3000)`, a `mysql_query` without an answer in 3 seconds fails with error `2013` and its connection is closed. The reconnect and the ping that a query may need first have their own limit: the same time, but not less than 1 nor more than 5 seconds each. The database does not know about the limit and may still finish the query.
 
 ---
 
@@ -105,7 +110,8 @@ A query that was already sent has no read limit of its own, as in R41-4: if the 
 | First synchronous call (`mysql_query`, `mysql_stmt_query`, ...) after the database stopped, with the port refusing connections | about 2 s on Windows, once per outage | the reconnect attempt; later calls fail at once until the next retry time |
 | Synchronous call when the database host stopped answering | about 5 s, then error `2013` | the ping limit |
 | `mysql_close` while a query of the handle waits for a host that stopped answering | about 10.5 s | the 10-second close limit, then the query is dropped and logged |
-| `mysql_query` on a connection that stops answering in the middle of the query | until TCP keepalive ends it | no read limit, as in R41-4 |
+| `mysql_query` on a connection that stops answering in the middle of the query | until TCP keepalive ends it, or `SYNC_QUERY_TIMEOUT_MS` | no read limit by default, as in R41-4 |
+| `mysql_query` that the database takes long to run | until the answer, or `SYNC_QUERY_TIMEOUT_MS` | `SLOW_QUERY_MS` logs it |
 
 Use `mysql_tquery` or `mysql_pquery` in gameplay code so these waits stay in background threads.
 

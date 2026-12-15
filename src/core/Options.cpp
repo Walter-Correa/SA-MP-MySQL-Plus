@@ -192,6 +192,8 @@ void Options::Reset() {
     duplicate_connection_warning_ = true;
     many_instances_warned_ = false;
     slow_query_ms_.store(0, std::memory_order_relaxed);
+    sync_query_timeout_ms_.store(0, std::memory_order_relaxed);
+    sync_query_error_callback_ = false;
 }
 
 std::uint32_t Options::Create(bool* reached_warn_threshold) {
@@ -277,6 +279,13 @@ bool Options::SetGlobal(GlobalOption opt, std::int32_t value) {
         case GlobalOption::SlowQueryMs:
             slow_query_ms_.store(value > 0 ? static_cast<std::uint32_t>(value) : 0u, std::memory_order_relaxed);
             return true;
+        case GlobalOption::SyncQueryTimeoutMs:
+            sync_query_timeout_ms_.store(value > 0 ? static_cast<std::uint32_t>(value) : 0u,
+                                         std::memory_order_relaxed);
+            return true;
+        case GlobalOption::SyncQueryErrorCallback:
+            sync_query_error_callback_ = value != 0;
+            return true;
         default:
             return false;
     }
@@ -289,6 +298,8 @@ bool Options::GetGlobal(GlobalOption opt) const {
             return duplicate_connections_;
         case GlobalOption::DuplicateConnectionWarning:
             return duplicate_connection_warning_;
+        case GlobalOption::SyncQueryErrorCallback:
+            return sync_query_error_callback_;
         default:
             return false;
     }

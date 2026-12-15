@@ -22,6 +22,7 @@ Handle::Handle(
     , database_(std::move(database))
     , options_(options)
     , main_conn_(std::make_unique<Connection>(host_, user_, password_, database_, options_)) {
+    main_conn_->ApplySyncQueryTimeout();
 }
 
 Handle::~Handle() {
@@ -141,12 +142,12 @@ QueryOutcome Handle::ExecuteSync(std::string_view sql, bool want_data, std::stri
     if (ShouldAbortSyncOnWorkerState(aborted.err_no, aborted.err_msg)) {
         aborted.ok = false;
         aborted.not_sent = true;
-        main_conn_->CountRefusedQuery();
         if (movable_sql && !movable_sql->empty()) {
             aborted.sql = std::move(*movable_sql);
         } else {
             aborted.sql.assign(sql);
         }
+        main_conn_->NoteRefusedQuery(aborted);
         return aborted;
     }
     const bool check_pending = tquery_worker_ && tquery_worker_->IsCheckInProgress();
@@ -205,6 +206,10 @@ bool Handle::GetStatus(std::string& out_status) {
 
 void Handle::GetLastError(unsigned int& out_errno, std::string& out_error) const {
     main_conn_->GetLastError(out_errno, out_error);
+}
+
+void Handle::SetLastError(unsigned int err_no, std::string err_msg) {
+    main_conn_->SetLastError(err_no, std::move(err_msg));
 }
 
 bool Handle::QueueTQuery(QueryTask task) {

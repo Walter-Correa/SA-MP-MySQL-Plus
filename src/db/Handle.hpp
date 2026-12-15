@@ -51,6 +51,7 @@ public:
     bool GetCharset(std::string& out_charset) const;
     bool GetStatus(std::string& out_status);
     void GetLastError(unsigned int& out_errno, std::string& out_error) const;
+    void SetLastError(unsigned int err_no, std::string err_msg);
 
     // Asynchronous worker dispatch (tquery preserves total FIFO order; pquery round-robins pool)
     bool QueueTQuery(QueryTask task);

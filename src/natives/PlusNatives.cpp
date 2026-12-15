@@ -9,6 +9,7 @@
 #include "core/Logger.hpp"
 #include "core/Numeric.hpp"
 #include "core/Options.hpp"
+#include "core/SqlFile.hpp"
 #include "core/SqlTemplate.hpp"
 #include "db/Handle.hpp"
 #include "db/Result.hpp"
@@ -286,6 +287,46 @@ cell AMX_NATIVE_CALL mysql_stmt_create(AMX* amx, cell* params) {
     }, "ds");
 }
 
+cell AMX_NATIVE_CALL mysql_stmt_create_file(AMX* amx, cell* params) {
+    return GuardNative<0>(amx, params, "mysql_stmt_create_file", 2, [&]() -> cell {
+        auto handle = RequireHandle(amx, params[1], "mysql_stmt_create_file");
+        if (!handle) {
+            return 0;
+        }
+        std::string file_path;
+        if (!amx_str::Read(amx, params[2], file_path)) {
+            LogError(amx, "mysql_stmt_create_file", "invalid string parameter");
+            return 0;
+        }
+        if (file_path.find("..") != std::string::npos) {
+            LogError(amx, "mysql_stmt_create_file", "invalid file path '" + file_path + "'");
+            return 0;
+        }
+        const std::string full_path = "scriptfiles/" + file_path;
+        std::vector<std::string> queries;
+        if (!SplitSqlFile(full_path, queries, handle->BackslashEscapes())) {
+            LogError(amx, "mysql_stmt_create_file", "can't open file '" + full_path + "'");
+            return 0;
+        }
+        if (queries.size() != 1) {
+            LogError(amx, "mysql_stmt_create_file",
+                     "the file '" + full_path + "' has " + std::to_string(queries.size()) +
+                         " queries, but a statement is one query");
+            return 0;
+        }
+        std::string& query = queries.front();
+        if (query.back() == ';') {
+            query.pop_back();
+        }
+        Statement stmt;
+        stmt.Init(amx, handle);
+        stmt.sql = ParseSqlTemplate(query, handle->BackslashEscapes());
+        const cell id = static_cast<cell>(g_statements.Add(std::move(stmt)));
+        LogDebugReturn(amx, "mysql_stmt_create_file", id);
+        return id;
+    }, "ds");
+}
+
 cell AMX_NATIVE_CALL mysql_stmt_destroy(AMX* amx, cell* params) {
     return GuardNative<0>(amx, params, "mysql_stmt_destroy", 1, [&]() -> cell {
         if (!g_statements.Remove(params[1])) {
@@ -485,7 +526,7 @@ cell AMX_NATIVE_CALL mysql_transaction_commit(AMX* amx, cell* params) {
                              ctx = std::move(ctx)](db::Connection& conn, db::WorkerProgress&) mutable {
             auto outcome = std::make_shared<db::TransactionOutcome>(db::RunTransaction(
                 conn, *stmts, repeatable, ctx.callback != nullptr,
-                [&ctx](const db::QueryOutcome& q, const std::string& sql) { PostSlowQuery(ctx, q, sql); }));
+                [&ctx](const db::QueryOutcome& q, const std::string& sql) { PostQueryWarnings(ctx, q, sql); }));
             if (outcome->cancelled) {
                 return;
             }
@@ -585,6 +626,7 @@ void ReleaseScriptObjects(AMX* amx) {
 void ReleaseAllScriptObjects() {
     g_statements.Clear();
     g_transactions.Clear();
+    ForgetSavedCaches();
 }
 
 } // namespace mysqlplus::natives

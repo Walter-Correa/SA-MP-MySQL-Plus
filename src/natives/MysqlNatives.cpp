@@ -488,7 +488,7 @@ cell AMX_NATIVE_CALL mysql_tquery_file(AMX* amx, cell* params) {
                 if (conn.IsCancelRequested()) {
                     return;
                 }
-                PostSlowQuery(ctx, outcome, stmt);
+                PostQueryWarnings(ctx, outcome, stmt);
                 if (outcome.err_no != 0) {
                     Dispatcher::Instance().Post([ctx,
                                                  err_no = outcome.err_no,
@@ -572,12 +572,9 @@ cell AMX_NATIVE_CALL mysql_query_file(AMX* amx, cell* params) {
                                              "executing query '" + stmt + "'");
             }
             db::QueryOutcome outcome = handle->ExecuteSync(stmt, use_cache);
-            ReportSlowSyncQuery(amx, outcome, stmt);
+            ReportSyncWarnings(amx, outcome, stmt);
             if (outcome.err_no != 0) {
-                if (Logger::Instance().IsEnabled(LogLevel::Error)) {
-                    const std::string trace = debug_trace::CaptureAndResolve(amx);
-                    Logger::Instance().Log(LogLevel::Error, FormatQueryErrorLog(outcome), trace);
-                }
+                ReportSyncQueryError(amx, *handle, outcome);
                 Logger::Instance().LogNative(LogLevel::Error, amx, "mysql_query_file",
                                              "failed to execute query '" + stmt + "'");
                 if (use_cache) {
@@ -593,8 +590,9 @@ cell AMX_NATIVE_CALL mysql_query_file(AMX* amx, cell* params) {
         cell ret_val = 0;
         if (use_cache) {
             auto merged = db::ResultSet::Merge(std::move(results));
-            ret_val = static_cast<cell>(
-                db::CacheManager::Instance().SavePersistentAndActivate(std::move(merged)));
+            const std::uint32_t id = db::CacheManager::Instance().SavePersistentAndActivate(std::move(merged));
+            NoteSavedCache(amx, id);
+            ret_val = static_cast<cell>(id);
         }
         LogDebugReturn(amx, "mysql_query_file", ret_val);
         return ret_val;
