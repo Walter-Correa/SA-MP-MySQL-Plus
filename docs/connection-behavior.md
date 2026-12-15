@@ -41,7 +41,7 @@ The check is skipped when the last successful answer on that connection arrived 
 
 The check is one system call per checked query; its cost is measured in [Under the Hood](under-the-hood.md#3-cost-of-the-socket-check).
 
-The `mysql_tquery` connection is also checked every 5 seconds while it has nothing to do, so a database that stopped is noticed, and the connection opened again, without waiting for the next query. With a short `wait_timeout` on the database, the reconnect WARNING of [section 3](#3-lost-connections-and-reconnecting) appears each time the database closes the idle connection.
+The `mysql_tquery` connection is also checked every 5 seconds while it has nothing to do, so a database that stopped is noticed, and the connection opened again, without waiting for the next query. When the database closes the idle connection (`wait_timeout`, 8 hours by default), the plugin opens it again at once and logs only an INFO line, because no query failed ([section 3](#3-lost-connections-and-reconnecting)).
 
 ---
 
@@ -58,13 +58,15 @@ With `AUTO_RECONNECT` on (the default):
 | The error is `1044`, `1045`, `1049`, `1130`, `1698` or `2026` (wrong user, password, database, host permission or TLS) | The next try waits 30 seconds, because trying again does not fix it. |
 | The first connection failed | The handle keeps trying in the background and works when the database comes up (BC-6 in [Migrating from R41-4](migrating-from-r41-4.md#2-behavior-changes-bc-1-to-bc-15)). |
 
-After a reconnect the plugin logs:
+Each connection of a handle (`mysql_query`, `mysql_tquery` and each `mysql_pquery` one) reconnects on its own, so the log lines name it, such as `(handle 1, mysql_tquery connection)`:
 
-```
-WARNING: reconnected to MySQL server after <time> downtime; session state (user variables, temporary tables, SET NAMES) was lost
-```
+| What happened | Log |
+| :--- | :--- |
+| The connection failed | ERROR `establishing connection to MySQL database failed (...): #<code> '<message>'; the plugin keeps trying in the background (next try in <n> s) and logs when the connection is back`, once per outage. |
+| It came back after that error, or after a query failed because of the loss | WARNING `connection to the MySQL server restored (...) after <time> without it`. A first connection that failed and then worked logs `connected to the MySQL server (...) after <time> of retries`. |
+| The database closed an idle connection and the plugin opened it again before a query needed it | INFO `the MySQL server closed an idle connection (...) (wait_timeout, KILL or a restart) and the plugin opened it again in <time>; no query failed`. Nothing to do. |
 
-The charset set with `mysql_set_charset` is applied again on the new connection. User variables (`@var`), temporary tables and `SET` statements sent by the script are not; send them again if the script depends on them.
+The charset set with `mysql_set_charset` is applied again on the new connection. What the script changed on the old one with `SET` (user variables, `SET NAMES`, `SET autocommit`...), `USE`, `LOCK TABLES`, `PREPARE` or `CREATE TEMPORARY TABLE` is not: after such a query, the reconnect line ends with `... is gone and must be sent again`, and the idle case becomes a WARNING. User variables set inside a `SELECT` (`@var :=`) are not noticed.
 
 With `AUTO_RECONNECT` off, a lost connection stays lost and every query fails until `mysql_close` and a new `mysql_connect`.
 

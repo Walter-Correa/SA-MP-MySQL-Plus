@@ -143,7 +143,7 @@ cell ConnectWithSpec(
         return 0;
     }
     if (password.empty()) {
-        Logger::Instance().LogNative(LogLevel::Warning, amx, native_name, "no password specified");
+        Logger::Instance().LogNative(LogLevel::Warning, amx, native_name, "no password specified; connecting without a password");
     }
     if (database.empty()) {
         Logger::Instance().LogNative(LogLevel::Error, amx, native_name, "handle error: no database specified");

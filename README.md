@@ -143,7 +143,7 @@ All keys and rules are in [Getting Started](docs/getting-started.md#6-the-mysqli
 The server console shows this line when the plugin loads:
 
 ```text
- >> plugin.mysql: SA-MP-MySQL-Plus v1.2.0 successfully loaded.
+ >> plugin.mysql: SA-MP-MySQL-Plus v1.2.1 successfully loaded.
 ```
 
 ### Basic Pawn Example
@@ -262,6 +262,14 @@ docker run --rm -v "${PWD}:/workspace" -w /workspace \
 
 <details>
 <summary>Show the version history</summary>
+
+### 1.2.1 — 15/12/2026
+- Clearer log, with nothing changed for scripts:
+  - **Reconnects:** the WARNING `reconnected to MySQL server ... session state ... was lost` is gone. When the database closes an idle connection (`wait_timeout`) and the plugin opens it again before a query needs it, nothing failed, so the line is INFO. After an outage that logged an error or failed queries, the WARNING says `connection to the MySQL server restored ... after <time> without it`. The note about lost session state appears only when the script changed the connection with `SET`, `USE`, `LOCK TABLES`, `PREPARE` or `CREATE TEMPORARY TABLE`.
+  - **Which connection:** the lines about connecting name the handle and the connection (`mysql_query`, `mysql_tquery`, `mysql_pquery 1/4`).
+  - **Failed connections** say that the plugin keeps trying, when the next try is and that it logs when the connection is back.
+  - **Transactions saved on a later attempt** (after a deadlock or a lost connection) lost nothing, so that line is INFO.
+  - **Duplicate connection** says that the handle is shared and that `mysql_close` closes it for every script that uses it.
 
 ### 1.2.0 — 15/12/2026
 - Nothing changes for existing scripts: the new natives are optional, the two options are off by default and the two warnings only write to the log.

@@ -23,6 +23,7 @@ Handle::Handle(
     , options_(options)
     , main_conn_(std::make_unique<Connection>(host_, user_, password_, database_, options_)) {
     main_conn_->ApplySyncQueryTimeout();
+    main_conn_->SetLabel("handle " + std::to_string(id_) + ", mysql_query");
 }
 
 Handle::~Handle() {
@@ -57,6 +58,11 @@ std::shared_ptr<Handle> Handle::Create(
             std::make_unique<Worker>(host, user, password, database, options));
     }
 
+    handle->tquery_worker_->SetConnectionLabel("handle " + std::to_string(id) + ", mysql_tquery");
+    for (std::uint32_t i = 0; i < pool_count; ++i) {
+        handle->pool_workers_[i]->SetConnectionLabel(
+            "handle " + std::to_string(id) + ", mysql_pquery " + std::to_string(i + 1) + "/" + std::to_string(pool_count));
+    }
     handle->tquery_worker_->EnableIdleCheck();
     std::string thread_err;
     if (!handle->tquery_worker_->StartAsync(main_ok, seed_errno, seed_error, thread_err)) {
@@ -395,7 +401,9 @@ std::uint32_t HandleManager::Connect(
                     LogLevel::Warning,
                     "duplicate connection detected: handle id " + std::to_string(dup->Id()) +
                         " already exists with host = '" + host + "', username = '" + user +
-                        "' and database = '" + database + "'");
+                        "' and database = '" + database + "'; mysql_connect returned that handle instead of "
+                        "opening another connection, so mysql_close on it closes it for every script that uses it "
+                        "(DUPLICATE_CONNECTIONS opens a new one, DUPLICATE_CONNECTION_WARNING hides this line)");
             }
             return dup->Id();
         }

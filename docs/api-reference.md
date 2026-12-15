@@ -1,6 +1,6 @@
 # API Reference
 
-Reference for every native, callback and constant of [`a_mysql.inc`](../a_mysql.inc) (`MYSQL_PLUS_VERSION_STRING = "1.2.0"`). It has the whole R41-4 API and more: [Migrating from R41-4](migrating-from-r41-4.md) lists the differences and the [natives that R41-4 does not have](migrating-from-r41-4.md#6-new-natives).
+Reference for every native, callback and constant of [`a_mysql.inc`](../a_mysql.inc) (`MYSQL_PLUS_VERSION_STRING = "1.2.1"`). It has the whole R41-4 API and more: [Migrating from R41-4](migrating-from-r41-4.md) lists the differences and the [natives that R41-4 does not have](migrating-from-r41-4.md#6-new-natives).
 
 Every native logs its errors to `logs/plugins/mysql.log` when the log level includes `ERROR` (see [`mysql_log`](#mysql_log)); the script file and line that called it are added when the script was compiled with `-d3` (see [Getting Started](getting-started.md#7-logs)). A native called with fewer parameters than it needs logs `insufficient parameters (expected at least N, got M)` and returns its failure value.
 
@@ -117,7 +117,7 @@ Each entry below has the signature, the parameters, the return value, the errors
 
 | Name | Values |
 | :--- | :--- |
-| Version | `MYSQL_PLUS_VERSION_MAJOR` `1`, `MYSQL_PLUS_VERSION_MINOR` `2`, `MYSQL_PLUS_VERSION_PATCH` `0`, `MYSQL_PLUS_VERSION_STRING` `"1.2.0"` |
+| Version | `MYSQL_PLUS_VERSION_MAJOR` `1`, `MYSQL_PLUS_VERSION_MINOR` `2`, `MYSQL_PLUS_VERSION_PATCH` `1`, `MYSQL_PLUS_VERSION_STRING` `"1.2.1"` |
 | Handles | `MYSQL_DEFAULT_HANDLE` = `MySQL:1`, `MYSQL_INVALID_HANDLE` = `MySQL:0`, `MYSQL_INVALID_CACHE` = `Cache:0`, `MYSQL_ACTIVE_CACHE` = `Cache:-1`, `MYSQL_INVALID_ORM` = `ORM:0`, `MYSQL_INVALID_STMT` = `MySQLStmt:0`, `MYSQL_INVALID_TRANSACTION` = `MySQLTransaction:0` |
 | Error codes | `ER_DBACCESS_DENIED_ERROR` `1044`, `ER_ACCESS_DENIED_ERROR` `1045`, `ER_UNKNOWN_TABLE` `1109`, `ER_SYNTAX_ERROR` `1149`, `CR_SERVER_GONE_ERROR` `2006`, `CR_SERVER_LOST` `2013`, `CR_COMMAND_OUT_OF_SYNC` `2014`, `CR_SERVER_LOST_EXTENDED` `2055` |
 | `E_LOGLEVEL` | `NONE` `0`, `DEBUG` `1`, `INFO` `2`, `WARNING` `4`, `ERROR` `8`, `ALL` `15` |
@@ -227,7 +227,7 @@ native mysql_global_options(E_MYSQL_GLOBAL_OPTION:type, value);
 | `value` | `true` or `false`; a time in milliseconds for `SLOW_QUERY_MS` and `SYNC_QUERY_TIMEOUT_MS`. |
 
 * **Returns:** `1` on success, `0` for an unknown option (ERROR `unknown option type '<n>'`).
-* **Options:** `DUPLICATE_CONNECTIONS` (default `false`): when `false`, `mysql_connect` with the host, user, database and port of an open handle returns that handle instead of opening a new one. `DUPLICATE_CONNECTION_WARNING` (default `true`): logs the WARNING `duplicate connection detected: handle id <id> already exists with host = '...', username = '...' and database = '...'` when that happens.
+* **Options:** `DUPLICATE_CONNECTIONS` (default `false`): when `false`, `mysql_connect` with the host, user, database and port of an open handle returns that handle instead of opening a new one. `DUPLICATE_CONNECTION_WARNING` (default `true`): logs the WARNING `duplicate connection detected: handle id <id> already exists with host = '...', username = '...' and database = '...'; mysql_connect returned that handle instead of opening another connection, so mysql_close on it closes it for every script that uses it (...)` when that happens.
 * **`SLOW_QUERY_MS`** (default `0`, off; not in R41-4): a query that takes this many milliseconds or more logs the WARNING `slow query: <time> ms (limit <limit> ms): "<query>"` with the script file and line that sent it (compile the script with `-d3`). ` with the server waiting` follows the time when the query was synchronous, that is, when the players felt it. It applies to every query: `mysql_tquery`, `mysql_pquery`, `mysql_query`, statements, transactions, ORM and SQL files. The time goes from the start of the query to its last row, with the reconnect before it when there was one; the time waiting in the queue is not included.
 * **`SYNC_QUERY_TIMEOUT_MS`** (default `0`, no limit; not in R41-4): the longest time that the server thread waits for a synchronous call: `mysql_query`, `mysql_stmt_query`, each statement of `mysql_query_file`, `mysql_set_charset` and `mysql_stat`. After that time the call fails with error `2013` (`no answer from the database in <ms> ms (SYNC_QUERY_TIMEOUT_MS); ...`) and the connection is closed; with `AUTO_RECONNECT` (the default), the next synchronous query opens it again. The database may still finish the query, so check before you send a change again. A reconnect or ping that the call needs first has its own limit, this time but not less than 1 nor more than 5 seconds, so after an outage one call can take longer. Background queries (`mysql_tquery`, `mysql_pquery`...) are not limited.
 * **`SYNC_QUERY_ERROR_CALLBACK`** (default `false`; not in R41-4): when `true`, a synchronous query that fails calls [`OnQueryError`](#onqueryerror) too.
@@ -255,7 +255,7 @@ native MySQL:mysql_connect(const host[], const user[], const password[], const d
 
 * **Returns:** the handle id. A handle is returned **even when the connection fails**; check `mysql_errno(handle)`, which is `0` when connected.
 * **Returns `0`** (ERROR log): `invalid option id '<id>'`, `handle error: no hostname specified`, `handle error: no username specified`, `handle error: no database specified`.
-* **Log:** an empty password logs the WARNING `no password specified` and the connection is still attempted.
+* **Log:** an empty password logs the WARNING `no password specified; connecting without a password` and the connection is still attempted.
 * **Behavior:** the first connection attempt waits up to 10 seconds. With `AUTO_RECONNECT` (default), a failed handle keeps trying in the background; see [Connection Behavior](connection-behavior.md).
 * **See also:** [`mysql_connect_file`](#mysql_connect_file), [`mysql_errno`](#mysql_errno), [`mysql_close`](#mysql_close).
 ```pawn
@@ -719,7 +719,7 @@ cache_delete(result);
 A transaction saves all its queries or none of them. The plugin sends `START TRANSACTION`, the queries in the order they were added and `COMMIT` on the `mysql_tquery` connection, with no other query in between.
 
 * When a query fails, the rest is not sent and `ROLLBACK` undoes the ones before it.
-* When the database stops the transaction because of a deadlock (`1213`) or because another connection changed a row that it had read (`1020`, MariaDB), or the connection is lost before `COMMIT`, everything was undone, so the plugin runs the whole transaction again, up to 3 times in total. A transaction that needed more than one try logs WARNING `transaction saved on attempt <n> (a deadlock or a lost connection undid the earlier ones)`.
+* When the database stops the transaction because of a deadlock (`1213`) or because another connection changed a row that it had read (`1020`, MariaDB), or the connection is lost before `COMMIT`, everything was undone, so the plugin runs the whole transaction again, up to 3 times in total. A transaction that needed more than one try was saved and lost nothing, so the line `transaction saved on attempt <n> (...)` is INFO (shown only with `mysql_log(INFO)`).
 * When the connection is lost during `COMMIT`, the plugin cannot know whether the data was saved. It does not repeat the transaction, logs ERROR `the connection was lost during COMMIT: the database may or may not have saved the transaction` and reports a failure.
 * Only tables with transactions (InnoDB) can be undone; a MyISAM table keeps the changes, and a repeated transaction makes them again.
 * Queries that end a transaction in the database cannot be part of one: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `BEGIN`, `START TRANSACTION`, `COMMIT`, `ROLLBACK`, `LOCK TABLES`, `GRANT`, `SET autocommit` and the like. `mysql_transaction_add` and `mysql_transaction_add_stmt` refuse them and return `0`. `SAVEPOINT` and `ROLLBACK TO` work.

@@ -37,6 +37,9 @@ public:
     // Set before StartAsync.
     void EnableIdleCheck() noexcept { idle_check_ = true; }
 
+    // Set before StartAsync.
+    void SetConnectionLabel(std::string label) { conn_->SetLabel(std::move(label)); }
+
     // Launches the worker thread. If connect_now is true, the worker connects immediately on startup;
     // otherwise it seeds the initial error from main without another connection attempt.
     bool StartAsync(

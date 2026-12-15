@@ -23,6 +23,10 @@ SqlTemplate ParseSqlTemplate(std::string_view sql, bool backslash_escapes = true
 // First word of the query in upper case, after spaces and comments.
 std::string FirstSqlWord(std::string_view sql);
 
+// True for a query that changes only its own connection: SET (but not SET TRANSACTION), USE, LOCK, PREPARE
+// and CREATE TEMPORARY TABLE. A reconnect loses what it changed.
+bool ChangesSessionState(std::string_view sql);
+
 // What a query does to the transaction it runs in, as far as its text tells.
 enum class TransactionEffect {
     Stays,  // rows, savepoints, variables: undone by ROLLBACK

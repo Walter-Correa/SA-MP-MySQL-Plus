@@ -34,7 +34,7 @@ No TLS library has to be copied to the server folder.
 | `SSL_KEY_FILE` | `ssl_key_file` | Private key of the client certificate (PEM). |
 | `SSL_CIPHER` | `ssl_cipher` | Allowed ciphers; see [section 5](#5-ssl_cipher). |
 
-Relative paths start at the server folder (where `server.cfg` or `config.json` is). A file given in `SSL_CA_FILE`, `SSL_CERT_FILE` or `SSL_KEY_FILE` that does not exist fails the connection with error `2026` and the log line `establishing connection to MySQL database failed: SSL file does not exist: '<path>'`.
+Relative paths start at the server folder (where `server.cfg` or `config.json` is). A file given in `SSL_CA_FILE`, `SSL_CERT_FILE` or `SSL_KEY_FILE` that does not exist fails the connection with error `2026` and the log line `establishing connection to MySQL database failed (handle <id>, <native> connection): SSL file does not exist: '<path>'`, followed by when the plugin tries again.
 
 ---
 

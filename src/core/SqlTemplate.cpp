@@ -155,6 +155,23 @@ std::string FirstSqlWord(std::string_view sql) {
     return ReadWord(sql, pos);
 }
 
+bool ChangesSessionState(std::string_view sql) {
+    std::size_t pos = 0;
+    const std::string word = ReadWord(sql, pos);
+    if (word == "SET") {
+        return ReadWord(sql, pos) != "TRANSACTION"; // SET TRANSACTION changes only the next transaction
+    }
+    if (word == "CREATE") {
+        std::string next = ReadWord(sql, pos);
+        if (next == "OR") { // CREATE OR REPLACE TEMPORARY TABLE
+            ReadWord(sql, pos);
+            next = ReadWord(sql, pos);
+        }
+        return next == "TEMPORARY";
+    }
+    return word == "USE" || word == "LOCK" || word == "PREPARE";
+}
+
 TransactionEffect ClassifyForTransaction(std::string_view sql, bool backslash_escapes, std::string& out_keyword) {
     std::size_t pos = 0;
     out_keyword = ReadWord(sql, pos);

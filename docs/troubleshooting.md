@@ -18,7 +18,7 @@
 
 ## 2. Connection Errors
 
-The log line is `establishing connection to MySQL database failed: #<code> '<message>'`. `mysql_errno` returns the code.
+The log line is `establishing connection to MySQL database failed (handle <id>, <native> connection): #<code> '<message>'`, followed by when the plugin tries again. With `AUTO_RECONNECT` on (the default), the plugin keeps trying and logs `connection to the MySQL server restored` when it works. `mysql_errno` returns the code.
 
 | Code | Message | Cause and fix |
 | :--- | :--- | :--- |
@@ -74,6 +74,9 @@ The log line is `error #<code> while executing query "<query>": <message>`.
 | `no active cache` | A cache native was called outside a query callback, after `cache_delete`, after a query that failed, or after `mysql_query(..., false)`, which gives no cache. |
 | `value 'NULL' is not a number` | The field is NULL. Check with `cache_is_value_null` or use `IFNULL(column, 0)` in the query. |
 | `duplicate connection detected` after `gmx` | The gamemode did not call `mysql_close` in `OnGameModeExit`. |
+| `duplicate connection detected` at startup | Two scripts (the gamemode and a filterscript, for example) connect with the same host, user, database and port, and share one handle. Do not call `mysql_close` in one of them while the other still uses it, or set `DUPLICATE_CONNECTIONS` to `true` so that each script gets its own. |
+| `connection to the MySQL server restored` | The database was unreachable for the time shown and the plugin connected again. The queries that failed in that time went to `OnQueryError`. |
+| `the MySQL server closed an idle connection` | Not a problem: the database closed a connection that had nothing to do (`wait_timeout`, 8 hours by default) and the plugin opened it again. INFO line, shown only with `mysql_log(INFO)`, unless the script had changed that connection with `SET` or similar. |
 | The server stops for a few seconds | A synchronous native (`mysql_query`, `mysql_stmt_query`, `mysql_query_file`, `mysql_connect`) waited for the database. `SYNC_QUERY_TIMEOUT_MS` limits that wait. See [Connection Behavior](connection-behavior.md#5-when-the-server-thread-waits). |
 | `transaction saved only in part: ...` in the log | A query of a transaction written by the script (`BEGIN` ... `COMMIT`) failed and the others were saved. The line shows the first query that failed. Use [`mysql_transaction_commit`](api-reference.md#5-transactions), which saves all or nothing. |
 | `<n> caches are saved at the same time and use memory until cache_delete` in the log | Results of `mysql_query` or `cache_save` are not deleted. Put a `cache_delete` after the script line in the message, or use `mysql_query(..., false)` when you do not read the result. |

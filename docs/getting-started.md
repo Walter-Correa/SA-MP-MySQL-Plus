@@ -67,7 +67,7 @@ The repository has a `pawn.json`. Add `Walter-Correa/SA-MP-MySQL-Plus` to the `d
 The server console prints:
 
 ```text
- >> plugin.mysql: SA-MP-MySQL-Plus v1.2.0 successfully loaded.
+ >> plugin.mysql: SA-MP-MySQL-Plus v1.2.1 successfully loaded.
 ```
 
 ---
@@ -194,7 +194,7 @@ Rules:
 * **Format:** one `key = value` per line; spaces and tabs around the key and the value are ignored. A line without `=` is a syntax error and the call returns `MYSQL_INVALID_HANDLE`.
 * **Comments:** a line starting with `#` or `;` is a comment. In a value without quotes, `#` or `;` start a comment only after a space or tab, so `password = abc#1` keeps `abc#1`.
 * **Quotes:** a value in double quotes is taken literally up to the last closing quote, so `password = "p#ss;word"` keeps `#` and `;`. R41-4 cuts the value at `#` and `;` (see [Migrating from R41-4](migrating-from-r41-4.md#3-fixes-over-r41-4)).
-* **Empty password:** `password =` is accepted; the connection logs the WARNING `no password specified`.
+* **Empty password:** `password =` is accepted; the connection logs the WARNING `no password specified; connecting without a password`.
 * **Booleans:** `true`, `false`, `TRUE`, `FALSE`, `1`, `0`. Any other value logs a WARNING with the line number and keeps the default.
 * **Numbers:** an invalid number for `server_port` or `pool_size` logs a WARNING and keeps the default. A `pool_size` above `32` becomes `32` with the WARNING `pool_size '<value>' exceeds max (32); clamped to 32`.
 * **Encoding:** a UTF-8 BOM at the start of the file is ignored; Windows (CRLF) and Linux (LF) line endings both work.

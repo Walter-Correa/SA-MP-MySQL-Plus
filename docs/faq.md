@@ -21,7 +21,7 @@ Short answers to common questions, with links to the pages that have the details
 
 ### 2. "Plugin failed to load", "Function not registered" or "Run time error 19"
 * Load one MySQL plugin only. Remove any other `mysql` entry from `plugins` (SA-MP) or from `components/`/`plugins/` (open.mp).
-* Check the server log for ` >> plugin.mysql: SA-MP-MySQL-Plus v1.2.0 successfully loaded.`. Without that line the plugin did not load, so its natives are missing for every script.
+* Check the server log for ` >> plugin.mysql: SA-MP-MySQL-Plus v1.2.1 successfully loaded.`. Without that line the plugin did not load, so its natives are missing for every script.
 * Use the `a_mysql.inc` of this release. A script compiled with the R41-4 include also runs.
 
 ### 3. Which old files do I delete?

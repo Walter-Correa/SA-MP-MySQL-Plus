@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(SampMySQLPlus
-    VERSION 1.2.0
+    VERSION 1.2.1
     DESCRIPTION "Modern 32-bit MySQL/MariaDB plugin and component for SA-MP and open.mp"
     LANGUAGES C CXX
 )

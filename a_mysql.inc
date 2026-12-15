@@ -11,8 +11,8 @@
 
 #define MYSQL_PLUS_VERSION_MAJOR    1
 #define MYSQL_PLUS_VERSION_MINOR    2
-#define MYSQL_PLUS_VERSION_PATCH    0
-#define MYSQL_PLUS_VERSION_STRING   "1.2.0"
+#define MYSQL_PLUS_VERSION_PATCH    1
+#define MYSQL_PLUS_VERSION_STRING   "1.2.1"
 
 
 // Common error codes

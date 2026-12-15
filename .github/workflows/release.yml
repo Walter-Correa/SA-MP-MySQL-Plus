@@ -206,7 +206,7 @@ jobs:
             if ($lines[$i] -match "^### $([regex]::Escape($v)) ") { $start = $i; break }
           }
           if ($start -lt 0) { throw "No section for version $v in the Version history of README.md" }
-          if ($lines[$start] -match "DD/MM/YYYY") { throw "Set the release date of version $v in README.md before releasing" }
+          if ($lines[$start] -match "DD/MM/YYYY|Unreleased") { throw "Set the release date of version $v in README.md before releasing" }
           $body = @()
           for ($i = $start + 1; $i -lt $lines.Count; $i++) {
             if ($lines[$i] -match "^### " -or $lines[$i] -match "^</details>") { break }

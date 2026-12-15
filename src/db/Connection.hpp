@@ -90,6 +90,9 @@ public:
     void ResetBackoffForWorkerRecovery();
     void SetLastError(unsigned int err_no, std::string err_msg);
 
+    // Names the connection in the log lines about connecting ("handle 1, mysql_tquery"). Set before it is used.
+    void SetLabel(std::string label) { label_ = std::move(label); }
+
     QueryOutcome ExecuteQuery(
         std::string_view sql,
         bool want_data,
@@ -134,6 +137,9 @@ private:
     bool ApplyCharsetOnConnectedMysql(MYSQL* conn, std::string_view charset_name);
     void ClosePhysicalLocked();
     void RecordDisconnectLocked(unsigned int err_no, std::string err_msg, bool advance_backoff);
+    std::string Where() const;
+    std::string ConnectFailedMessage(const std::string& detail) const;
+    void LogReconnectLocked(std::chrono::milliseconds downtime, bool had_logged_error);
     void RecordRetryBackoffLocked(unsigned int err_no, std::chrono::steady_clock::time_point now);
     void PublishLastError(unsigned int err_no, std::string err_msg);
     bool InTransactionLocked() const noexcept;
@@ -207,6 +213,12 @@ private:
     std::string last_error_;
 
     bool outage_error_logged_ = false;
+    // A query failed with a connection error since the last connect: the script and the log saw the loss.
+    bool drop_reported_ = false;
+    // A successful query changed the session (SET, USE, LOCK, PREPARE, CREATE TEMPORARY) since the last connect.
+    bool session_state_used_ = false;
+    bool ever_connected_ = false;
+    std::string label_;
 #ifdef _WIN32
     bool ssl_cipher_warned_ = false;
 #endif

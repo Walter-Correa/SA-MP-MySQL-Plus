@@ -235,11 +235,12 @@ cell SubmitStatement(AMX* amx, cell* params, bool parallel, std::string_view nat
 
 // Runs on the server thread after the worker finished the transaction.
 void FinishTransaction(const AsyncDispatchContext& ctx, db::TransactionOutcome& outcome) {
-    if (outcome.ok && outcome.attempts > 1 && Logger::Instance().IsEnabled(LogLevel::Warning)) {
+    if (outcome.ok && outcome.attempts > 1 && Logger::Instance().IsEnabled(LogLevel::Info)) {
         ctx.LogWithOrigin(
-            LogLevel::Warning,
+            LogLevel::Info,
             "transaction saved on attempt " + std::to_string(outcome.attempts) +
-                " (a deadlock or a lost connection undid the earlier ones)");
+                " (a deadlock or a lost connection undid the earlier ones, and the plugin sent it again; "
+                "nothing was lost)");
     }
     if (!outcome.ok) {
         if (outcome.commit_unknown && Logger::Instance().IsEnabled(LogLevel::Error)) {

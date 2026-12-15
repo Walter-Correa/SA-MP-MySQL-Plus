@@ -1,6 +1,6 @@
 # SA-MP-MySQL-Plus Documentation
 
-**SA-MP-MySQL-Plus** `1.2.0` replaces SA-MP-MySQL R41-4 on SA-MP 0.3.7-R2, 0.3.7-R3, 0.3.DL and open.mp, with the same Pawn API plus optional new natives.
+**SA-MP-MySQL-Plus** `1.2.1` replaces SA-MP-MySQL R41-4 on SA-MP 0.3.7-R2, 0.3.7-R3, 0.3.DL and open.mp, with the same Pawn API plus optional new natives.
 
 | Page | What it covers |
 | :--- | :--- |

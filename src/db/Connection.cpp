@@ -1,6 +1,7 @@
 #include "db/Connection.hpp"
 
 #include "core/Logger.hpp"
+#include "core/SqlTemplate.hpp"
 #include "db/WindowsTlsCiphers.hpp"
 
 #include <algorithm>
@@ -435,6 +436,7 @@ bool Connection::CloseAfterTimeoutLocked(std::uint32_t timeout_ms) {
         return false;
     }
     RecordDisconnectLocked(CR_SERVER_LOST, TimeoutMessage(timeout_ms), false);
+    drop_reported_ = true;
     return true;
 }
 
@@ -444,6 +446,11 @@ void Connection::FollowTransactionLocked(QueryOutcome& outcome, std::string_view
         sql = outcome.sql;
     } else if (outcome.result && !outcome.result->ExecutedQuery().empty()) {
         sql = outcome.result->ExecutedQuery();
+    }
+    if (!outcome.ok && IsTransportDisconnectError(outcome.err_no)) {
+        drop_reported_ = true;
+    } else if (outcome.ok && !session_state_used_ && ChangesSessionState(sql)) {
+        session_state_used_ = true;
     }
     TransactionWatch::Event e;
     e.sql = sql;
@@ -462,6 +469,9 @@ void Connection::FollowTransactionLocked(QueryOutcome& outcome, std::string_view
 void Connection::NoteRefusedQuery(QueryOutcome& refused) {
     stats_.errors.fetch_add(1u, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(mutex_);
+    if (IsTransportDisconnectError(refused.err_no)) {
+        drop_reported_ = true;
+    }
     const bool in_trans = InTransactionLocked();
     refused.warning =
         transaction_watch_.OnQuery({refused.sql, false, in_trans, in_trans, refused.err_no, refused.err_msg});
@@ -911,7 +921,7 @@ bool Connection::OpenPhysicalConnection(bool is_reconnect) {
             if (!is_reconnect || !outage_error_logged_) {
                 Logger::Instance().Log(
                     LogLevel::Error,
-                    "establishing connection to MySQL database failed: " + file_err);
+                    ConnectFailedMessage(file_err));
                 outage_error_logged_ = true;
             }
             return false;
@@ -1026,7 +1036,7 @@ bool Connection::OpenPhysicalConnection(bool is_reconnect) {
         if (!is_reconnect || !outage_error_logged_) {
             Logger::Instance().Log(
                 LogLevel::Error,
-                "establishing connection to MySQL database failed: #" + std::to_string(err_no) + " '" + err_msg + "'");
+                ConnectFailedMessage("#" + std::to_string(err_no) + " '" + err_msg + "'"));
             outage_error_logged_ = true;
         }
         return false;
@@ -1049,9 +1059,8 @@ bool Connection::OpenPhysicalConnection(bool is_reconnect) {
             if (!is_reconnect || !outage_error_logged_) {
                 Logger::Instance().Log(
                     LogLevel::Error,
-                    "establishing connection to MySQL database failed: #" +
-                        std::to_string(CR_SSL_CONNECTION_ERROR) +
-                        " 'TLS was enabled, but the connection is not encrypted'");
+                    ConnectFailedMessage("#" + std::to_string(CR_SSL_CONNECTION_ERROR) +
+                                         " 'TLS was enabled, but the connection is not encrypted'"));
                 outage_error_logged_ = true;
             }
             return false;
@@ -1080,7 +1089,7 @@ bool Connection::OpenPhysicalConnection(bool is_reconnect) {
                 if (!is_reconnect || !outage_error_logged_) {
                     Logger::Instance().Log(
                         LogLevel::Error,
-                        "establishing connection to MySQL database failed: #" + std::to_string(err_no) + " '" + err_msg + "'");
+                        ConnectFailedMessage("#" + std::to_string(err_no) + " '" + err_msg + "'"));
                     outage_error_logged_ = true;
                 }
                 return false;
@@ -1109,7 +1118,7 @@ bool Connection::OpenPhysicalConnection(bool is_reconnect) {
             if (!is_reconnect || !outage_error_logged_) {
                 Logger::Instance().Log(
                     LogLevel::Error,
-                    "establishing connection to MySQL database failed: #" + std::to_string(err_no) + " '" + err_msg + "'");
+                    ConnectFailedMessage("#" + std::to_string(err_no) + " '" + err_msg + "'"));
                 outage_error_logged_ = true;
             }
             return false;
@@ -1119,6 +1128,7 @@ bool Connection::OpenPhysicalConnection(bool is_reconnect) {
 #endif
     }
 
+    const bool had_logged_error = outage_error_logged_;
     const auto connected_at = std::chrono::steady_clock::now();
     std::chrono::milliseconds downtime_ms{0};
     if (disconnect_started_at_.time_since_epoch().count() != 0) {
@@ -1145,13 +1155,62 @@ bool Connection::OpenPhysicalConnection(bool is_reconnect) {
     escape_no_backslash_ = (server_status_ & SERVER_STATUS_NO_BACKSLASH_ESCAPES) != 0;
 
     if (is_reconnect) {
-        Logger::Instance().Log(
-            LogLevel::Warning,
-            "reconnected to MySQL server after " + FormatDowntime(downtime_ms) +
-                " downtime; session state (user variables, temporary tables, SET NAMES) was lost");
+        LogReconnectLocked(downtime_ms, had_logged_error);
     }
+    ever_connected_ = true;
+    drop_reported_ = false;
+    session_state_used_ = false;
 
     return true;
+}
+
+std::string Connection::Where() const {
+    return label_.empty() ? std::string{} : " (" + label_ + " connection)";
+}
+
+std::string Connection::ConnectFailedMessage(const std::string& detail) const {
+    std::string msg = "establishing connection to MySQL database failed" + Where() + ": " + detail;
+    if (options_.auto_reconnect && !closed_.load(std::memory_order_acquire)) {
+        msg += "; the plugin keeps trying in the background";
+        if (next_retry_at_.time_since_epoch().count() != 0) {
+            const auto left = next_retry_at_ - std::chrono::steady_clock::now();
+            const long long sec = std::max<long long>(
+                1, (std::chrono::duration_cast<std::chrono::milliseconds>(left).count() + 999) / 1000);
+            msg += " (next try in " + std::to_string(sec) + " s)";
+        }
+        msg += " and logs when the connection is back";
+    }
+    return msg;
+}
+
+void Connection::LogReconnectLocked(std::chrono::milliseconds downtime, bool had_logged_error) {
+    static constexpr const char kSessionLost[] =
+        "; what the script changed on the old connection with SET, USE, LOCK TABLES, PREPARE or CREATE TEMPORARY "
+        "TABLE is gone and must be sent again";
+    if (had_logged_error || drop_reported_) {
+        std::string msg = ever_connected_ ? "connection to the MySQL server restored" : "connected to the MySQL server";
+        msg += Where();
+        msg += ever_connected_ ? " after " + FormatDowntime(downtime) + " without it"
+                               : " after " + FormatDowntime(downtime) + " of retries";
+        if (session_state_used_) {
+            msg += kSessionLost;
+        }
+        Logger::Instance().Log(LogLevel::Warning, std::move(msg));
+        return;
+    }
+    // Nothing failed: the server closed a connection that had nothing to do (wait_timeout, KILL, a restart) and
+    // the plugin opened it again before a query needed it.
+    const LogLevel level = session_state_used_ ? LogLevel::Warning : LogLevel::Info;
+    if (!Logger::Instance().IsEnabled(level)) {
+        return;
+    }
+    std::string msg = "the MySQL server closed an idle connection" + Where() +
+                      " (wait_timeout, KILL or a restart) and the plugin opened it again in " +
+                      FormatDowntime(downtime) + "; no query failed";
+    if (session_state_used_) {
+        msg += kSessionLost;
+    }
+    Logger::Instance().Log(level, std::move(msg));
 }
 
 bool Connection::TryReconnectWithBackoff(bool worker_check_pending) {
@@ -1229,18 +1288,16 @@ bool Connection::EnsureReadyForQuery(bool worker_check_pending, bool* out_attemp
             const unsigned int err_no = mysql_errno(mysql_) ? mysql_errno(mysql_) : CR_SERVER_LOST;
             const char* err_raw = mysql_error(mysql_);
             std::string err_msg = (err_raw && err_raw[0] != '\0') ? err_raw : "MySQL server has gone away";
+            const std::string detail = "#" + std::to_string(err_no) + " '" + err_msg + "'";
             if (ping_timed_out) {
                 had_failed_connect_atomic_.store(true, std::memory_order_release);
                 last_connect_timed_out_atomic_.store(true, std::memory_order_release);
-                if (!outage_error_logged_) {
-                    Logger::Instance().Log(
-                        LogLevel::Error,
-                        "establishing connection to MySQL database failed: #" +
-                            std::to_string(err_no) + " '" + err_msg + "'");
-                    outage_error_logged_ = true;
-                }
             }
             RecordDisconnectLocked(err_no, std::move(err_msg), ping_timed_out);
+            if (ping_timed_out && !outage_error_logged_) {
+                Logger::Instance().Log(LogLevel::Error, ConnectFailedMessage(detail));
+                outage_error_logged_ = true;
+            }
 
             SyncPendingCharsetStateLocked();
             if (was_in_trans || !options_.auto_reconnect || ping_timed_out) {
@@ -1587,6 +1644,7 @@ bool Connection::GetStatus(
         std::string err_msg = msg ? msg : "mysql_stat failed";
         if (IsTransportDisconnectError(err_no)) {
             RecordDisconnectLocked(err_no, err_msg, false);
+            drop_reported_ = true;
         } else {
             PublishLastError(err_no, std::move(err_msg));
         }
